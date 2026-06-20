@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0010: 类型转换</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>类型转换</h1>
+<div class="lesson-meta">
+  <span class="tag">C++ Core</span>
+  <span class="tag">Type Casting</span>
+  <span class="tag">Interview Basic</span>
+  — Lesson 0010 · ~15 min
+</div>
+
+<p>
+C++ 有四种显式类型转换运算符，加上 C 风格的类型转换。<br>
+面试必问："static_cast 和 dynamic_cast 有什么区别？"、"reinterpret_cast 什么场景用？"
+</p>
+
+<h2>四种 cast 总览</h2>
+
+<table>
+  <tr><th>cast</th><th>时机</th><th>安全检查</th><th>典型用途</th></tr>
+  <tr><td><code>static_cast</code></td><td>编译期</td><td>基础类型检查</td><td>数值转换、父子类指针转换</td></tr>
+  <tr><td><code>dynamic_cast</code></td><td>运行时</td><td>完整 RTTI 检查</td><td>向下转型（需要虚函数）</td></tr>
+  <tr><td><code>const_cast</code></td><td>编译期</td><td>仅移除 const</td><td>调用旧 API（尽量不用）</td></tr>
+  <tr><td><code>reinterpret_cast</code></td><td>编译期</td><td>无检查</td><td>原始字节重解释</td></tr>
+</table>
+
+<pre>// C 风格转换 —— 什么都能转，什么错都敢犯（不推荐）
+double d = (double)42;     // 等价于 static_cast
+void* p = (void*)0x1234;   // 等价于 reinterpret_cast
+const int* cp = &amp;x;
+int* p2 = (int*)cp;         // 等价于 const_cast + reinterpret_cast</pre>
+
+<p>Modern C++ 尽量用 C++ 风格 cast，目的是：<strong>把意图说清楚，让编译器检查能做的部分</strong>。</p>
+
+<h2>static_cast——编译期转换</h2>
+
+<p>最常用的 cast。用于"我知道这个转换是合理的"——静态检查和隐式转换的显式版。</p>
+
+<pre>// 1. 数值类型转换
+double pi = 3.14159;
+int approx = static_cast&lt;int&gt;(pi);       // 3 —— 截断
+char c = static_cast&lt;char&gt;(97);           // 'a'
+
+// 2. 隐式转换的逆转换
+void* ptr = &amp;pi;
+double* dptr = static_cast&lt;double*&gt;(ptr); // void* → T*
+
+// 3. 类层次中的上行/下行转换（无运行时检查）
+class Base { /* ... */ };
+class Derived : public Base { /* ... */ };
+
+Derived d;
+Base&amp; b_ref = static_cast&lt;Base&amp;&gt;(d);       // 上行——安全
+
+// 下行——编译期允许，但如果实际类型不对：
+Base* b = new Base();
+Derived* d = static_cast&lt;Derived*&gt;(b);     // ✗ BANG！未定义行为
+// static_cast 不检查，会信任你</pre>
+
+<p><code>static_cast</code> 不能移除 const/volatile，也不能在不同类型指针之间互转（char* → int* 不行）。</p>
+
+<h2>dynamic_cast——运行时检查</h2>
+
+<p>唯一的运行时 cast。需要 vtable（基类必须有虚函数）。</p>
+
+<pre>class Animal { virtual ~Animal() = default; };
+class Dog : public Animal { void bark(); };
+class Cat : public Animal { void meow(); };
+
+void handle(Animal* a) {
+    // 下行转换——运行时检查是否真的是 Dog
+    if (Dog* dog = dynamic_cast&lt;Dog*&gt;(a)) {
+        dog-&gt;bark();
+    } else if (Cat* cat = dynamic_cast&lt;Cat*&gt;(a)) {
+        cat-&gt;meow();
+    } else {
+        // 未知类型
+    }
+}
+
+// 对引用 dynamic_cast 失败抛异常
+void handle_ref(Animal&amp; a) {
+    try {
+        Dog&amp; dog = dynamic_cast&lt;Dog&amp;&gt;(a);
+        dog.bark();
+    } catch (const std::bad_cast&amp;) {
+        // 不是 Dog 类型
+    }
+}</pre>
+
+<table>
+  <tr><th></th><th>指针</th><th>引用</th></tr>
+  <tr><td>成功</td><td>返回有效指针</td><td>正常工作</td></tr>
+  <tr><td>失败</td><td>返回 nullptr</td><td>抛 <code>std::bad_cast</code></td></tr>
+</table>
+
+<p><strong>开销</strong>：dynamic_cast 运行时需要查 RTTI 信息，有额外性能开销。某些项目（如游戏引擎）用 <code>-fno-rtti</code> 关闭 RTTI，此时 dynamic_cast 不可用。</p>
+
+<h2>const_cast——移除 const</h2>
+
+<p>唯一能移除 const/volatile 的 cast。尽可能避免使用。</p>
+
+<pre>void legacy_api(char* data);  // 旧 API 不标记 const
+
+void use() {
+    const std::string s = "hello";
+    // legacy_api(s.data());      // ✗ const char* → char* 不行
+
+    legacy_api(const_cast&lt;char*&gt;(s.data()));
+    // 但调 legacy_api 如果修改了内容——未定义行为！
+}
+
+// 合法场景：const 和非 const 的重载复用
+class Buffer {
+    int data_[100];
+public:
+    const int&amp; operator[](size_t i) const {
+        return data_[i];
+    }
+    int&amp; operator[](size_t i) {
+        // 复用 const 版本的逻辑
+        return const_cast&lt;int&amp;&gt;(
+            static_cast&lt;const Buffer&amp;&gt;(*this)[i]
+        );
+        // 1. static_cast 加 const → 调用 const 版本
+        // 2. const_cast 去掉 const
+    }
+};</pre>
+
+<blockquote>
+<strong>规则</strong>：如果你发现自己在用 const_cast，大多数时候说明设计上有问题。只有一种公认合法的用法——上面的 const/non-const 重载复用。
+</blockquote>
+
+<h2>reinterpret_cast——位重解释</h2>
+
+<p>最危险的 cast——把一段内存当成另一种类型解读。不进行任何检查，直接重新解释字节。</p>
+
+<pre>// 1. 不同类型指针互转
+int i = 42;
+char* p = reinterpret_cast&lt;char*&gt;(&amp;i);  // 当成字节数组
+// 通常在序列化、网络包解析时使用
+
+// 2. 指针 ←→ 整数互转（平台相关）
+uintptr_t addr = reinterpret_cast&lt;uintptr_t&gt;(p);
+// uintptr_t 是足够容纳指针的无符号整数
+
+// 3. 不相关的函数指针转换
+void (*func)(int) = /* ... */;
+auto f = reinterpret_cast&lt;void(*)()&gt;(func);
+// 危险！边界情况，尽量别用
+
+// 典型合法用途：从字节流中解析结构体
+struct PacketHeader { uint32_t len; uint8_t type; };
+std::vector&lt;uint8_t&gt; raw = receive();
+auto* hdr = reinterpret_cast&lt;const PacketHeader*&gt;(raw.data());
+// 注意：需要对齐假设——可能 crash 在 ARM 上</pre>
+
+<blockquote>
+<strong>规则</strong>：reinterpret_cast 的唯一合法场景是当你真的需要把字节重新解释成其他类型，且你完全知道自己在做什么。绝大多数应用代码不需要它。
+</blockquote>
+
+<h2>C 风格 vs C++ 风格</h2>
+
+<pre>// C 风格 —— 一个 (type) 什么都能干
+const char* s = "hello";
+int* p = (int*)s;                    // const_cast + reinterpret_cast
+
+// C++ 风格 —— 意图清晰、分步明确
+const char* s = "hello";
+// int* p = reinterpret_cast&lt;int*&gt;(s);         // ✗ const 还在
+int* p = reinterpret_cast&lt;int*&gt;(              // 两步：
+    const_cast&lt;char*&gt;(s)                       // 1. 去 const
+);                                               // 2. 重解释
+
+// 搜索 '(int*)' 很困难
+// 搜索 'reinterpret_cast' 很容易</pre>
+
+<p>C++ 风格 cast 有三个好处：</p>
+<ul>
+  <li><strong>意图明确</strong>：一眼知道你这是静态转、动态转、去 const 还是重解释</li>
+  <li><strong>编译器检查</strong>：static_cast 会报告不可能的转换</li>
+  <li><strong>可搜索</strong>：可以 grep 所有 cast 的位置</li>
+</ul>
+
+<h2>检查理解</h2>
+
+<form class="quiz-question">
+  <p>1. 向下转型（基类→派生类）应该用哪个？</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> static_cast 或 dynamic_cast</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> 只能用 reinterpret_cast</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> 只能用 C 风格 cast</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> 只能用 const_cast</label>
+  <div class="quiz-answer" data-correct="a">静态转型：确定类型正确用 static_cast，不确定需要运行时检查用 dynamic_cast。dynamic_cast 失败时指针返回 nullptr，引用抛异常。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. dynamic_cast 成功的必要条件是什么？</p>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> 继承层次存在</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> 基类必须有虚函数</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> 两种类型大小相同</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> 需要头文件 typeinfo</label>
+  <div class="quiz-answer" data-correct="b">dynamic_cast 需要 RTTI 信息，而 RTTI 存储在 vtable 中。没有虚函数就没有 vtable，没有 vtable 就没有 RTTI，dynamic_cast 编译错误。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. const_cast 的唯一公认合法用途是什么？</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> 修改 const 变量的值</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> const 和 non-const 重载复用</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> 调用 C 风格的旧函数</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> 多线程中移除 const</label>
+  <div class="quiz-answer" data-correct="b">const 成员函数和非 const 成员函数重载时，非 const 版本调用 const 版本的逻辑，然后 const_cast 去掉 const 返回。这是公认安全且有意义的用法。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li>← <a href="0009-templates.html">Lesson 0009: 模板</a></li>
+  <li><a href="0005-const-correctness.html">Lesson 0005: const 正确性</a></li>
+  <li><a href="0007-polymorphism-and-virtual.html">Lesson 0007: 多态与虚函数</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/static_cast" target="_blank">cppreference: static_cast</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/dynamic_cast" target="_blank">cppreference: dynamic_cast</a></li>
+</ul>
+
+<div class="footer">
+  <p><strong>有疑问？直接问我！</strong></p>
+  <p>Lesson 0010 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a></p>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0002: 所有权模型——谁负责清理</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>所有权模型</h1>
+<div class="lesson-meta">
+  <span class="tag">C++ Core</span>
+  <span class="tag">Ownership</span>
+  — Lesson 0002 · ~12 min
+</div>
+
+<p>
+上一课我们学了 RAII——资源绑定到对象生命周期。这引出一个关键问题：<strong>谁"拥有"这个资源？谁负责在最后时刻释放它？</strong>
+</p>
+
+<h2>先从 C# 说起</h2>
+
+<p>在 C# 中，你很少思考"谁拥有这个对象"：</p>
+
+<pre>var list = new List&lt;string&gt;();    // 谁拥有这个 list 的内存？
+PassToFunction(list);              // 传过去后谁还拥有它？</pre>
+
+<p>
+答案是：<strong>没有人明确拥有</strong>。GC 追踪引用，只要还有人引用，对象就活着；没人引用了，GC 选个时间回收。这就是 GC 的语言——所有权是<em>隐式的、共享的、非确定性的</em>。
+</p>
+
+<h2>C++ 的答案不同</h2>
+
+<p>在 C++ 中，每个对象必须有一个明确的<strong>所有者（owner）</strong>，所有者决定什么时候销毁它：</p>
+
+<pre>void example() {
+    // 所有者是谁？是栈——stack frame 拥有 obj
+    Obj obj;
+
+    // 所有者是谁？是 unique_ptr——独占所有权
+    auto p = std::make_unique&lt;Obj&gt;();
+
+    // 所有者是谁？是所有 shared_ptr 共同拥有
+    auto s = std::make_shared&lt;Obj&gt;();
+}  // 离开作用域 → 所有者触发销毁</pre>
+
+<p>区别不是技术细节，而是<strong>设计哲学的根本不同</strong>：</p>
+
+<table>
+  <tr><th></th><th>C#</th><th>C++</th></tr>
+  <tr><td>谁负责销毁</td><td>GC（不确定何时）</td><td>所有者（确定时刻）</td></tr>
+  <tr><td>所有权关系</td><td>隐式、GC 推导</td><td>显式、你编码</td></tr>
+  <tr><td>传参意思</td><td>"给你一个引用"</td><td>"借给你用" 或 "交给你管"</td></tr>
+  <tr><td>空引用安全</td><td>可能 null</td><td>看类型</td></tr>
+</table>
+
+<h2>C++ 的三种所有权模型</h2>
+
+<p>每种模型对应一种<a href="../reference/ownership-and-pointers.html">指针类型</a>：</p>
+
+<h3>1. 栈所有权（默认）</h3>
+
+<pre>void f() {
+    std::string s = "hello";  // 栈拥有 s
+    // 使用 s...
+}  // 栈帧销毁 → s 析构</pre>
+
+<p>最简单、最安全、最常用。栈对象有明确的作用域边界，在此范围内"所有者是当前栈帧"。</p>
+
+<h3>2. 独占所有权（unique_ptr）</h3>
+
+<pre>auto ptr = std::make_unique&lt;Widget&gt;();
+// ptr 是唯一的拥有者
+
+// auto ptr2 = ptr;          // ✗ 编译错——不能拷贝
+auto ptr2 = std::move(ptr);   // ✓ 转移所有权
+// ptr 现在是 nullptr
+
+// 此时 ptr2 拥有这个 Widget
+// ptr2 销毁 → Widget 自动释放</pre>
+
+<p>大部分动态分配场景的唯一选择。拥有者唯一，需要转移就 <code>std::move</code>。</p>
+
+<h3>3. 共享所有权（shared_ptr）</h3>
+
+<pre>auto a = std::make_shared&lt;Widget&gt;();
+{
+    auto b = a;   // 现在 a 和 b 共同拥有
+    auto c = a;   // a, b, c 三人共同拥有
+}  // b, c 销毁，引用计数从 3 → 1
+// a 销毁 → 引用计数 0 → 释放 Widget</pre>
+
+<p>必须多个地方都要"当主人"时才用，有原子引用计数开销。能用 unique_ptr 就不用 shared_ptr。</p>
+
+<h2>传参 = 借还是给？</h2>
+
+<p>这是所有权最直接的应用。看函数签名就知道意图：</p>
+
+<pre>// ===== 借（不转移所有权）=====
+
+void read(const Widget&amp; w);            // 只读借用，不为 null
+void inspect(const Widget* w);          // 可能为 null 的借用
+
+// ===== 给（转移所有权）=====
+
+void adopt(std::unique_ptr&lt;Widget&gt; w);  // 给你了，你负责删
+void share(std::shared_ptr&lt;Widget&gt; w);  // 我们一起拥有</pre>
+
+<p>这就是 <code>裸指针只作非拥有观察者</code> 的意思：裸指针代表"我只借用，不负责清理"。</p>
+
+<h2>C++ 与 Rust：相同的理念，不同的执行</h2>
+
+<p>你提到了 Rust，很有意思。Rust 学去了 C++ 的所有权概念，然后用<strong>编译器强制执行</strong>：</p>
+
+<table>
+  <tr><th></th><th>C++</th><th>Rust</th></tr>
+  <tr><td>所有权<br>规则</td><td>约定 + 文档<br>（你能违反，后果自负）</td><td>编译器强制<br>（违反 = 编译错误）</td></tr>
+  <tr><td>借用<br>检查</td><td>运行时可能的野指针<br>靠程序员自律</td><td>编译时借出检查<br>安全有保障</td></tr>
+  <tr><td>移动<br>语义</td><td><code>std::move</code><br>原对象仍存在（空壳）</td><td><code>move</code><br>原对象编译器禁止再使用</td></tr>
+  <tr><td>共享<br>所有权</td><td><code>std::shared_ptr</code></td><td><code>Rc&lt;T&gt;</code> / <code>Arc&lt;T&gt;</code></td></tr>
+</table>
+
+<p>Rust 本质上就是把 C++ 社区 30 年积累的<strong>所有权最佳实践</strong>，变成了<strong>编译器规则</strong>。如果你能理解 C++ 的所有权模型，Rust 的所有权对你来说会是"啊，就是 C++ 那个，但编译器替我检查了"。</p>
+
+<h2>检查理解</h2>
+
+<form class="quiz-question">
+  <p>1. C++ 的标准库容器（vector, string）的所有权模型是什么？</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> 栈拥有容器，容器拥有堆内存</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> GC 自动管理所有内存</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> 内部使用 shared_ptr 共享ownership</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> 容器不拥有内存，只引用</label>
+  <div class="quiz-answer" data-correct="a">正确！vector 本身在栈上，它拥有它分配的堆内存。vector 销毁时 RAII 自动释放堆内存。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. 下面哪个函数签名表示"我借用但不拥有"？</p>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> void f(std::unique_ptr&lt;Widget&gt; w)</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> void f(const Widget& w)</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> void f(std::shared_ptr&lt;Widget&gt; w)</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> void f(Widget* w)</label>
+  <div class="quiz-answer" data-correct="b">b 和 d 都表示借用不拥有。但 b（const &）是首选——不能为 null，语义最清晰。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. Rust 和 C++ 的所有权最大区别是什么？</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> Rust 没有所有权概念</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> C++ 靠约定，Rust 靠编译器强制</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> Rust 只能用栈不能分配堆</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> C++ 比 Rust 更安全</label>
+  <div class="quiz-answer" data-correct="b">正确。两者所有权理念相同，但 Rust 用 borrow checker 在编译期强制检查，C++ 依赖程序员遵守约定。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>下节预告</h2>
+<p>
+理解了所有权，下一步是<strong>值语义 vs 引用语义</strong>——为什么 <code>Widget w = other;</code> 在 C++ 和 C# 中行为完全不同，以及这是 RAII + 所有权的基础。
+</p>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li><a href="../reference/ownership-and-pointers.html">速查：所有权与指针</a>（本工作区）</li>
+  <li><a href="https://en.cppreference.com/w/cpp/memory/unique_ptr" target="_blank">cppreference: std::unique_ptr</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/memory/shared_ptr" target="_blank">cppreference: std::shared_ptr</a></li>
+  <li><a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html" target="_blank">Rust 官方：什么是所有权</a>（对比参考）</li>
+  <li>← <a href="../lessons/0001-raii-foundation.html">Lesson 0001: RAII</a></li>
+</ul>
+
+<div class="footer">
+  <p>
+    <strong>有疑问？直接问我！</strong>
+  </p>
+  <p>
+    Lesson 0002 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a>
+  </p>
+</div>
+
+</body>
+</html>

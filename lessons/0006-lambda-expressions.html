@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0006: Lambda 表达式</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>Lambda 表达式</h1>
+<div class="lesson-meta">
+  <span class="tag">C++11</span>
+  <span class="tag">Modern C++</span>
+  <span class="tag">Interview Hot</span>
+  — Lesson 0006 · ~15 min
+</div>
+
+<p>
+C++11 引入 lambda 后，C++ 的代码风格彻底改变了。排序、过滤、回调、异步——lambda 无处不在。在 UE 中，lambda 是异步加载、UI 回调、游戏逻辑的核心工具。
+</p>
+
+<h2>基本语法</h2>
+
+<pre>[] (int x, int y) -&gt; int { return x + y; }
+^  ^             ^^^^^^^    ^^^^^^^^^^^^^
+|  |              |         函数体
+|  |             返回类型（可省略，自动推导）
+|  参数列表（可省略，空参时整个括号都能省）
+捕获列表</pre>
+
+<pre>// 最简单的 lambda
+auto f = [] { return 42; };   // 无参，返回类型自动推导
+f();  // 42
+
+// 带参数
+auto add = [](int a, int b) { return a + b; };
+add(3, 4);  // 7
+
+// 显式返回类型
+auto div = [](double a, double b) -&gt; double {
+    return a / b;
+};</pre>
+
+<h2>Lambda 的本质：匿名函数对象</h2>
+
+<p>理解 lambda 最好的方式，是知道编译器把它展开成什么：</p>
+
+<pre>// 你写的 lambda
+auto is_even = [](int x) { return x % 2 == 0; };
+
+// 编译器生成的代码（等价于）
+class __lambda_is_even {
+public:
+    auto operator()(int x) const {
+        return x % 2 == 0;
+    }
+};
+auto is_even = __lambda_is_even{};</pre>
+
+<p>每个 lambda 都是<strong>独特的闭包类型</strong>——不同 lambda 类型不同，这也是为什么用 <code>auto</code> 或 <code>template</code> 接收，不能用具体的类型名。</p>
+
+<pre>auto a = []{};
+auto b = []{};
+// decltype(a) 和 decltype(b) 是不同的类型
+// 即使函数体完全一样</pre>
+
+<h2>捕获（Capture）——核心难点</h2>
+
+<p>lambda 可以捕获外部作用域的变量：</p>
+
+<pre>int multiplier = 3;
+auto times = [multiplier](int x) { return x * multiplier; };
+//              ^^^^^^^^^^ 按值捕获 multiplier
+
+times(10);  // 30</pre>
+
+<table>
+  <tr><th>捕获方式</th><th>语法</th><th>说明</th></tr>
+  <tr><td>按值捕获</td><td><code>[x]</code></td><td>复制 x 到闭包中</td></tr>
+  <tr><td>按引用捕获</td><td><code>[&amp;x]</code></td><td>捕获 x 的引用</td></tr>
+  <tr><td>全部按值</td><td><code>[=]</code></td><td>所有用到的变量按值捕获</td></tr>
+  <tr><td>全部按引用</td><td><code>[&amp;]</code></td><td>所有用到的变量按引用捕获</td></tr>
+  <tr><td>混合</td><td><code>[=, &amp;x]</code></td><td>x 按引用，其余按值</td></tr>
+  <tr><td>捕获 this</td><td><code>[this]</code></td><td>捕获当前对象指针（成员函数中）</td></tr>
+  <tr><td>捕获 *this</td><td><code>[*this]</code></td><td>C++17 按值捕获当前对象</td></tr>
+</table>
+
+<h2>关键的陷阱——悬垂引用</h2>
+
+<pre>// 按引用捕获的典型错误
+std::function&lt;int()&gt; create_counter() {
+    int count = 0;
+    return [&amp;count] { return ++count; };
+    //      ^^^^^^^ count 是局部变量
+    //              函数返回后 count 已销毁
+}
+// auto f = create_counter();
+// f();  // 未定义行为！访问已销毁的局部变量</pre>
+
+<p>按值捕获能避免这个问题：</p>
+
+<pre>// 按值捕获会复制到闭包对象内部
+std::function&lt;int()&gt; create_counter() {
+    int count = 0;
+    return [count]() mutable { return ++count; };
+    //      ^^^^^ 按值复制，闭包自己持有 count
+}
+auto f = create_counter();
+f();  // 1 —— 安全</pre>
+
+<h2>mutable——改变按值捕获的副本</h2>
+
+<p>默认 lambda 的 <code>operator()</code> 是 <code>const</code> 的，不能修改按值捕获的变量：</p>
+
+<pre>int x = 0;
+auto bad  = [x] { x = 1; };          // ✗ 编译错误——operator() const
+auto good = [x]() mutable { x = 1; }; // ✓ mutable 去掉 const
+
+// 按引用捕获不受影响——因为没有 const 问题
+auto ref = [&amp;x] { x = 1; };           // ✓ 可以改原变量</pre>
+
+<p><code>mutable</code> 只是用来修改<strong>闭包内部的副本</strong>，不会影响原变量。</p>
+
+<h2>初始化捕获（C++14）</h2>
+
+<p>C++14 给捕获加入初始化能力——本质是创建闭包类的成员变量：</p>
+
+<pre>// 捕获移动语义的资源
+auto p = std::make_unique&lt;Widget&gt;();
+
+auto task = [p = std::move(p)] {
+    // p 是 unique_ptr，所有权移入闭包
+    p-&gt;do_something();
+};
+
+// 等价于编译器生成的闭包类：
+class __lambda_task {
+    std::unique_ptr&lt;Widget&gt; p;  // 成员变量
+public:
+    __lambda_task(std::unique_ptr&lt;Widget&gt;&& p_) : p(std::move(p_)) {}
+    auto operator()() const { p-&gt;do_something(); }
+};</pre>
+
+<pre>// 用初始化捕获优化上面计数器的例子
+auto counter = [count = 0]() mutable { return ++count; };
+counter();  // 1
+counter();  // 2
+// count 在闭包内部，外部不可见</pre>
+
+<h2>泛型 lambda（C++14）</h2>
+
+<p>参数用 <code>auto</code>，编译器生成函数模板：</p>
+
+<pre>auto add = [](auto a, auto b) { return a + b; };
+// 展开为：
+// class { template&lt;typename T1, typename T2&gt;
+//         auto operator()(T1 a, T2 b) const { return a + b; } };
+
+add(3, 4);       // int
+add(3.0, 4.0);   // double
+add(string("a"), string("b"));  // string</pre>
+
+<h2>Lambda + STL = 现代 C++</h2>
+
+<pre>std::vector&lt;int&gt; v = {3, 1, 4, 1, 5, 9, 2, 6};
+
+// 排序
+std::sort(v.begin(), v.end(),
+    [](int a, int b) { return a &gt; b; });  // 降序
+
+// 过滤
+auto is_odd = [](int x) { return x % 2 == 1; };
+auto it = std::find_if(v.begin(), v.end(), is_odd);
+
+// 变换
+std::transform(v.begin(), v.end(), v.begin(),
+    [](int x) { return x * x; });
+
+// 累计
+int sum = std::accumulate(v.begin(), v.end(), 0,
+    [](int acc, int x) { return acc + x; });</pre>
+
+<h2>C++17/20 新增特性</h2>
+
+<pre>// constexpr lambda（C++17）
+constexpr auto square = [](int n) { return n * n; };
+constexpr int val = square(5);  // 编译期求值
+
+// 捕获 *this（C++17）
+struct Widget {
+    int data_ = 42;
+    auto get_lambda() {
+        return [*this] { return data_; };
+        //      ^^^^^ 按值复制整个 *this 到闭包
+        //      防止 this 指向的对象被销毁
+    }
+};
+
+// 模板 lambda（C++20）
+auto f = []&lt;typename T&gt;(T v) {
+    return std::to_string(v);
+};</pre>
+
+<h2>检查理解</h2>
+
+<form class="quiz-question">
+  <p>1. lambda 本质上是什么？</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> 宏展开的代码块</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> 编译器生成的匿名函数对象</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> 运行时动态分配的函数</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> 函数指针的语法糖</label>
+  <div class="quiz-answer" data-correct="b">正确！每个 lambda 编译器生成一个独特的匿名类，重载 <code>operator()</code>。捕获的变量变成该类的成员变量。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. 下面 lambda 按引用捕获会导致什么问题？</p>
+  <pre>auto f() {
+    int x = 0;
+    return [&amp;x] { return x; };
+}</pre>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> 编译错误</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> 返回的 lambda 内有悬垂引用</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> 正常，没问题</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> x 会一直存活在闭包中</label>
+  <div class="quiz-answer" data-correct="b">正确！x 是局部变量，函数返回后销毁。lambda 内的引用变成悬垂引用。应改为按值捕获或初始化捕获。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. <code>[x]() mutable { x++; }</code> 中 x 的修改影响原变量吗？</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> 影响——x 是引用</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> 不影响——x 是闭包内部的副本</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> 编译错误</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> 取决于 x 的类型</label>
+  <div class="quiz-answer" data-correct="b">正确！按值捕获复制到闭包内部。mutable 允许修改这个副本，但不影响原变量。要影响原变量需按引用捕获 [&amp;x]。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li>← <a href="0005-const-correctness.html">Lesson 0005: const 正确性</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/lambda" target="_blank">cppreference: Lambda</a></li>
+  <li><a href="https://learn.microsoft.com/en-us/cpp/cpp/lambda-expressions-in-cpp" target="_blank">MS Learn: Lambda 表达式</a></li>
+</ul>
+
+<div class="footer">
+  <p><strong>有疑问？直接问我！</strong></p>
+  <p>Lesson 0006 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a></p>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0001: RAII — The One Concept That Changes Everything</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>RAII：资源获取即初始化</h1>
+<div class="lesson-meta">
+  <span class="tag">Modern C++</span>
+  <span class="tag">C++11+</span>
+  <span class="tag">Foundation</span>
+  — Lesson 0001 · ~10 min
+</div>
+
+<p>
+如果秋招面试只能精通一个 C++ 概念，那就是 RAII。它是 C++ 区别于 C# 和 Java 最根本的思想，也是"没有 GC 怎么管理内存"这道必考题的标准答案。
+</p>
+
+<h2>核心思想</h2>
+<p>
+<strong>RAII</strong> 将<em>资源的生命周期</em>绑定到<em>对象的生命周期</em>：
+</p>
+<ul>
+  <li><strong>构造函数</strong>获取资源</li>
+  <li><strong>析构函数</strong>释放资源</li>
+  <li>对象离开作用域时析构函数<em>自动执行</em>——即使有异常抛出也不例外</li>
+</ul>
+
+<pre>#include &lt;iostream&gt;
+#include &lt;stdexcept&gt;
+
+class ManagedBuffer {
+  int* data_;
+  size_t size_;
+public:
+  explicit ManagedBuffer(size_t n)
+    : data_(new int[n]), size_(n) {
+    std::cout &lt;&lt; "acquired " &lt;&lt; size_ &lt;&lt; " ints\n";
+  }
+
+  ~ManagedBuffer() {
+    delete[] data_;
+    std::cout &lt;&lt; "released\n";
+  }
+
+  // Copy is deleted for now (we'll cover this later)
+  ManagedBuffer(const ManagedBuffer&) = delete;
+  ManagedBuffer& operator=(const ManagedBuffer&) = delete;
+};
+
+void demo() {
+  ManagedBuffer buf(1024);  // acquire
+  // ... use buf ...
+  // if (something_wrong) throw ...;
+}  // buf goes out of scope → destructor called → memory freed</pre>
+
+<p>关键在于：即使 <code>demo()</code> 抛出异常，<code>buf</code> 的析构函数也会执行。C# 的 <code>finally</code> 在 C++ 中是语言内置的，不需要你记得去写。</p>
+
+<h2>C# 类比——差异在哪里</h2>
+
+<p>C# 有<em>类似</em> RAII 的机制，但需要手动触发：</p>
+
+<table>
+  <tr><th>C#</th><th>C++</th></tr>
+  <tr>
+    <td><code>using var f = new StreamReader(path);</code></td>
+    <td><code>std::ifstream f(path);</code></td>
+  </tr>
+  <tr>
+    <td><code>try { ... } finally { resource.Dispose(); }</code></td>
+    <td><small>离开作用域时自动调用析构函数</small></td>
+  </tr>
+  <tr>
+    <td><code>lock (m) { ... }</code></td>
+    <td><code>std::lock_guard lk(m);</code></td>
+  </tr>
+</table>
+
+<p><strong>核心差异</strong>：C# 的 GC 只负责内存，非内存资源（文件、锁、socket）仍需手动 <code>Dispose()</code>。C++ 的 RAII <em>统一</em>管理所有资源，自动释放。这就是<strong>确定性析构</strong>——资源在确定的时刻释放，而非内存类型的资源在 C# 中没有 GC 兜底。</p>
+
+<h2>标准库到处都是 RAII</h2>
+<p>你每天都在用 RAII 封装的组件，它们"开箱即安全"：</p>
+
+<pre>#include &lt;vector&gt;
+#include &lt;string&gt;
+#include &lt;memory&gt;
+#include &lt;mutex&gt;
+
+void examples() {
+  std::vector&lt;int&gt; v(1000);       // heap memory — RAII
+  std::string s = "hello";        // heap buffer — RAII
+  std::unique_ptr&lt;int&gt; uptr =     // exclusive ownership — RAII
+    std::make_unique&lt;int&gt;(42);
+  std::shared_ptr&lt;int&gt; sptr =     // shared ownership — RAII
+    std::make_shared&lt;int&gt;(42);
+
+  std::mutex m;
+  std::lock_guard lk(m);          // mutex lock — RAII (C++17 CTAD)
+}  // 全部自动释放——顺序确定，无泄漏</pre>
+
+<h2>为什么面试官爱问这个</h2>
+<p>
+RAII 问题能快速判断候选人是否真的理解 C++ 的设计哲学。常见问题：
+</p>
+<ul>
+  <li>"C++ 和 C# 的内存管理有什么区别？" — <strong>回答要点</strong>：RAII vs GC。确定性析构 vs 非确定性。</li>
+  <li>"构造函数中抛异常会发生什么？" — <strong>回答要点</strong>：已完成的子对象析构函数会执行。对象本身未完成构造，它自己的析构函数不会执行。</li>
+  <li>"为什么 C++ 不需要垃圾回收？" — <strong>回答要点</strong>：RAII + 确定性析构 + 智能指针覆盖了 GC 的所有场景，且没有 Stop-The-World 的开销。</li>
+</ul>
+
+<blockquote>
+<strong>面试金句</strong>：
+"RAII 就是 C++ 的垃圾回收——但它以编译期速度运行，以作用域为粒度，而且能管理任何资源，不只是内存。"
+</blockquote>
+
+<h2>Modern C++ 黄金法则</h2>
+<p><strong>永远不要手写 <code>delete</code>。</strong> 如果发现自己写了 <code>new</code>，立刻用智能指针包起来。Modern C++ 中，裸指针只作非拥有观察者——绝不管理生命周期。</p>
+
+<h2>Check Your Understanding</h2>
+
+<form class="quiz-question">
+  <p>1. RAII stands for…</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> Resource Allocation Is Immediate</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> Resource Acquisition Is Initialization</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> Runtime Allocation Is Integral</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> Reference Acquisition Is Inline</label>
+  <div class="quiz-answer" data-correct="b">正确！全称是 <strong>R</strong>esource <strong>A</strong>cquisition <strong>I</strong>s <strong>I</strong>nitialization。"acquisition" 发生在构造中。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. In C++, when does an RAII object release its resource?</p>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> When the garbage collector runs</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> When delete is called manually</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> When destructor runs on scope exit</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> When reference count reaches zero</label>
+  <div class="quiz-answer" data-correct="c">正确！对象离开作用域时析构函数执行——这就是确定性析构。选项 d 描述的是 <code>shared_ptr</code> 的引用计数，这是一种 RAII <em>实现</em>，不是 RAII 的一般原则。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. Which C# feature is closest to C++ RAII?</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> Garbage collection with finalizers</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> using statement with IDisposable</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> try-finally with manual cleanup</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> The lock statement wrapper</label>
+  <div class="quiz-answer" data-correct="b">正确！C# 的 <code>using (var x = new Resource())</code> 最接近——块结束时自动调用 <code>Dispose()</code>。但和 C++ 不同的是，你需要<em>记得</em>写 <code>using</code>，C++ 是自动的。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>下节预告</h2>
+<p>
+你已经理解了 C++ 为什么不需要 GC。下一课我们将学习<strong>值语义</strong>——支撑 RAII 的另一半拼图，以及为什么 C++ 的 class 默认行为和 C# 完全不同。
+</p>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li><a href="https://en.cppreference.com/w/cpp/language/raii" target="_blank">cppreference: RAII</a> — 权威参考</li>
+  <li><a href="https://learn.microsoft.com/en-us/cpp/cpp/object-lifetime-and-resource-management-modern-cpp" target="_blank">Microsoft Learn: 对象生命周期与资源管理 (RAII)</a></li>
+  <li><a href="https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rr-raii" target="_blank">C++ Core Guidelines: RAII</a></li>
+  <li><a href="https://www.amazon.com/dp/1491903996" target="_blank">Effective Modern C++ — Scott Meyers</a> (Item 18–21 讲解基于 RAII 的智能指针)</li>
+</ul>
+
+<div class="footer">
+  <p>
+    <strong>有疑问？直接问我！</strong> 这个教学环境是交互式的——我可以解释任何不清楚的概念，写更多示例，或调整教学节奏。
+  </p>
+  <p>
+    Lesson 0001 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a>
+  </p>
+</div>
+
+</body>
+</html>

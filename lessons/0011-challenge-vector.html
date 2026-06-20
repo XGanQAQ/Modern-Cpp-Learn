@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0011: 挑战——手写 Vector&lt;T&gt;</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>挑战：手写 Vector&lt;T&gt;</h1>
+<div class="lesson-meta">
+  <span class="tag">Challenge</span>
+  <span class="tag">Practical</span>
+  <span class="tag">All Concepts</span>
+  — 建议用时：1~2 小时
+</div>
+
+<p>
+从头实现一个简化版 <code>std::vector&lt;T&gt;</code>。需要用到前 10 课的几乎所有概念：<strong>RAII、所有权、值语义、Rule of Five、移动语义、const、模板</strong>。
+</p>
+
+<h2>最终接口</h2>
+
+<pre>template&lt;typename T&gt;
+class Vector {
+public:
+    // 构造/析构
+    Vector();                              // 默认构造
+    explicit Vector(size_t n);             // 构造 n 个默认元素
+    Vector(const Vector&amp; other);           // 拷贝构造
+    Vector(Vector&amp;&amp; other) noexcept;       // 移动构造
+    Vector&amp; operator=(const Vector&amp; other); // 拷贝赋值
+    Vector&amp; operator=(Vector&amp;&amp; other) noexcept; // 移动赋值
+    ~Vector();                             // 析构
+
+    // 容量
+    size_t size() const;
+    size_t capacity() const;
+    bool empty() const;
+    void reserve(size_t new_cap);          // 预分配
+
+    // 访问
+    T&amp; operator[](size_t i);
+    const T&amp; operator[](size_t i) const;   // const 重载
+    T&amp; front();
+    const T&amp; front() const;
+    T&amp; back();
+    const T&amp; back() const;
+
+    // 修改
+    void push_back(const T&amp; value);
+    void push_back(T&amp;&amp; value);             // 右值版本
+    template&lt;typename... Args&gt;
+    T&amp; emplace_back(Args&amp;&amp;... args);       // 完美转发
+    void pop_back();
+    void clear();
+
+    // 迭代器
+    T* begin();
+    const T* begin() const;
+    T* end();
+    const T* end() const;
+};</pre>
+
+<h2>完成后的测试代码</h2>
+
+<p>你的 Vector 应该能通过以下代码（复制到 VS 项目中的 <code>main</code> 里运行）：</p>
+
+<pre>#include &lt;cassert&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+#include &lt;iostream&gt;
+
+// === 测试 1：基础功能（值语义、RAII）===
+void test_basic() {
+    Vector&lt;int&gt; v;
+    assert(v.empty());
+    assert(v.size() == 0);
+
+    v.push_back(1);
+    v.push_back(2);
+    v.push_back(3);
+    assert(v.size() == 3);
+    assert(v[0] == 1);
+    assert(v[1] == 2);
+    assert(v[2] == 3);
+
+    v.pop_back();
+    assert(v.size() == 2);
+    assert(v.back() == 2);
+    assert(v.front() == 1);
+
+    v.clear();
+    assert(v.empty());
+    std::cout &lt;&lt; "test_basic PASSED\n";
+}
+
+// === 测试 2：const 正确性 ===
+void test_const() {
+    Vector&lt;int&gt; v;
+    v.push_back(10);
+    v.push_back(20);
+
+    const Vector&lt;int&gt;&amp; cv = v;
+    assert(cv[0] == 10);
+    assert(cv[1] == 20);
+    assert(cv.size() == 2);
+    assert(!cv.empty());
+    assert(*cv.begin() == 10);
+    std::cout &lt;&lt; "test_const PASSED\n";
+}
+
+// === 测试 3：拷贝构造（值语义）===
+void test_copy() {
+    Vector&lt;std::string&gt; a;
+    a.push_back("hello");
+    a.push_back("world");
+
+    Vector&lt;std::string&gt; b = a;   // 拷贝构造
+    assert(b.size() == 2);
+    assert(b[0] == "hello");
+
+    b[0] = "modified";
+    assert(a[0] == "hello");      // a 不受影响——值语义！
+    assert(b[0] == "modified");
+
+    std::cout &lt;&lt; "test_copy PASSED\n";
+}
+
+// === 测试 4：移动语义 ===
+void test_move() {
+    Vector&lt;std::string&gt; a;
+    a.push_back("unique");
+
+    Vector&lt;std::string&gt; b = std::move(a);  // 移动构造
+    assert(b.size() == 1);
+    assert(b[0] == "unique");
+    // a 应处于"空壳"状态
+    assert(a.empty());
+
+    b = Vector&lt;std::string&gt;();  // 临时对象 → 移动赋值
+    assert(b.empty());
+    std::cout &lt;&lt; "test_move PASSED\n";
+}
+
+// === 测试 5：迭代器 + lambda（STL 兼容）===
+void test_iterator() {
+    Vector&lt;int&gt; v;
+    for (int i = 0; i &lt; 5; ++i) v.push_back(i);
+
+    // lambda + std::find_if
+    auto it = std::find_if(v.begin(), v.end(),
+        [](int x) { return x == 3; });
+    assert(*it == 3);
+
+    // range-based for（需要 begin/end）
+    int sum = 0;
+    for (int x : v) sum += x;
+    assert(sum == 10);
+
+    std::cout &lt;&lt; "test_iterator PASSED\n";
+}
+
+// === 测试 6：reserve + 扩容 ===
+void test_reserve() {
+    Vector&lt;int&gt; v;
+    v.reserve(100);
+    assert(v.capacity() &gt;= 100);
+    assert(v.empty());
+
+    for (int i = 0; i &lt; 50; ++i) v.push_back(i);
+    assert(v.size() == 50);
+    std::cout &lt;&lt; "test_reserve PASSED\n";
+}
+
+// === 测试 7：emplace_back + 完美转发 ===
+struct Point {
+    int x, y;
+    Point(int a, int b) : x(a), y(b) {}
+};
+
+void test_emplace() {
+    Vector&lt;Point&gt; points;
+    points.emplace_back(3, 4);
+    points.emplace_back(5, 6);
+    assert(points[0].x == 3);
+    assert(points[1].y == 6);
+    assert(points.size() == 2);
+    std::cout &lt;&lt; "test_emplace PASSED\n";
+}
+
+int main() {
+    test_basic();
+    test_const();
+    test_copy();
+    test_move();
+    test_iterator();
+    test_reserve();
+    test_emplace();
+    std::cout &lt;&lt; "\n=== ALL TESTS PASSED ===\n";
+    return 0;
+}</pre>
+
+<h2>涉及的课程概念</h2>
+
+<table>
+  <tr><th>要求</th><th>涉及课程</th><th>关键点</th></tr>
+  <tr><td>堆内存管理、自动释放</td><td>0001 RAII</td><td>构造 allocate，析构 deallocate</td></tr>
+  <tr><td>深拷贝、不共享</td><td>0003 值语义</td><td>拷贝构造/赋值复制元素</td></tr>
+  <tr><td>移动时"偷"指针</td><td>0002 所有权 + 0004 移动</td><td>移动后源对象置空</td></tr>
+  <tr><td>const 成员 + const 重载</td><td>0005 const</td><td>operator[] const 和非 const 两个版本</td></tr>
+  <tr><td>泛型参数 T</td><td>0009 模板</td><td>class Vector&lt;T&gt;</td></tr>
+  <tr><td>emplace_back 转发</td><td>0004 完美转发 + 0009 变参模板</td><td>Args&amp;&amp;... + std::forward</td></tr>
+  <tr><td>迭代器 + STL 算法</td><td>0008 STL 容器</td><td>begin/end 指向原始内存</td></tr>
+</table>
+
+<h2>实现提示（按步骤）</h2>
+
+<ol>
+  <li>
+    <strong>成员变量</strong>：
+    <pre>T* data_;        // 指向堆内存起始
+size_t size_;    // 当前元素数
+size_t cap_;     // 当前容量（已分配元素个数）</pre>
+  </li>
+  <li>
+    <strong>RAII</strong>：构造函数分配 <code>new T[cap_]</code>，析构函数逐个调用 ~T() 再 <code>delete[]</code>
+  </li>
+  <li>
+    <strong>push_back</strong>：先检查 size &lt; cap，不够先调用 reserve()。然后在 size_ 位置 placement new 构造元素
+  </li>
+  <li>
+    <strong>扩容</strong>：分配新内存 → 将旧元素<strong>移动</strong>过去 → 析构旧元素 → 释放旧内存。<br>
+    这是最容易写错的地方——确保移动后旧元素处于可析构状态
+  </li>
+  <li>
+    <strong>emplace_back</strong>：用 <code>::new (&amp;data_[size_]) T(std::forward&lt;Args&gt;(args)...)</code>
+  </li>
+  <li>
+    <strong>迭代器</strong>：<code>begin()</code> 返回 <code>data_</code>，<code>end()</code> 返回 <code>data_ + size_</code>
+  </li>
+</ol>
+
+<h2>检查清单</h2>
+
+<p>完成前确认以下问题你都心里有数：</p>
+<ul>
+  <li>为什么析构后不能直接 <code>delete[]</code>，要先手动调用每个元素的析构？</li>
+  <li>移动构造和拷贝赋值的 <code>noexcept</code> 为什么重要？（回想扩容时的选择）</li>
+  <li>为什么 <code>Vector&lt;const int&gt;</code> 会编译失败？</li>
+  <li>迭代器失效的规则——你的实现里，哪些操作会让已有迭代器失效？</li>
+  <li>能否支持 <code>Vector&lt;std::unique_ptr&lt;int&gt;&gt;</code>？你的 push_back(const T&amp;) 会怎样？</li>
+</ul>
+
+<h2>完成后找我</h2>
+
+<p>测试都通过后告诉我，我们一起 review 你的代码。重点会看：</p>
+<ul>
+  <li>异常安全性（扩容时如果移动抛异常怎么办）</li>
+  <li>自赋值保护（拷贝赋值里是否检查 <code>this != &amp;other</code>）</li>
+  <li>const 正确性</li>
+</ul>
+
+<p>编码过程中遇到任何问题随时问！</p>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li>← <a href="0010-type-casting.html">Lesson 0010: 类型转换</a></li>
+  <li>← <a href="0008-stl-containers-internals.html">Lesson 0008: STL 容器底层</a></li>
+</ul>
+
+</body>
+</html>

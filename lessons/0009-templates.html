@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0009: 模板基础</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>模板基础</h1>
+<div class="lesson-meta">
+  <span class="tag">Templates</span>
+  <span class="tag">Generic Programming</span>
+  <span class="tag">Interview Hot</span>
+  — Lesson 0009 · ~18 min
+</div>
+
+<p>
+模板是 C++ 泛型编程的核心，STL 整个建立在模板之上，UE 的 TArray、TMap、TUniquePtr 也是。同时它也是 C++ 最复杂的地方之一——编译期"图灵完备"的编程语言。
+</p>
+
+<h2>模板是什么？</h2>
+
+<p>C# 也有泛型，但实现方式完全不同：</p>
+
+<table>
+  <tr><th></th><th>C# 泛型</th><th>C++ 模板</th></tr>
+  <tr><td>实例化时机</td><td>运行时（JIT 编译特有版本）</td><td>编译期（为每个类型生成独立代码）</td></tr>
+  <tr><td>类型约束</td><td><code>where T : IComparable</code></td><td>无显式约束，编译失败报错（C++20 有 concepts）</td></tr>
+  <tr><td>实现机制</td><td>类型擦除 + 专用化</td><td>源码级展开——像宏的升级版</td></tr>
+  <tr><td>能否用于非类型参数？</td><td>✗</td><td>✓（int、指针等）</td></tr>
+  <tr><td>能否特化？</td><td>✗</td><td>✓（全特化 + 偏特化）</td></tr>
+</table>
+
+<h2>函数模板</h2>
+
+<pre>// 定义
+template&lt;typename T&gt;
+T max(T a, T b) {
+    return a &gt; b ? a : b;
+}
+
+// 使用 —— 编译器自动推导 T
+max(3, 5);        // T = int
+max(3.0, 5.0);    // T = double
+max&lt;int&gt;(3, 5);   // 显式指定
+
+// 多个类型参数
+template&lt;typename T, typename U&gt;
+auto add(T a, U b) -&gt; decltype(a + b) {  // C++11 尾置返回类型
+    return a + b;
+}
+// C++14 起直接 auto 就够了
+template&lt;typename T, typename U&gt;
+auto add(T a, U b) { return a + b; }</pre>
+
+<pre>// 模板的编译期行为——像宏但更安全
+// 你写的：
+template&lt;typename T&gt;
+T max(T a, T b) { return a &gt; b ? a : b; }
+
+int r = max(3, 5);
+
+// 编译器生成：
+int max(int a, int b) { return a &gt; b ? a : b; }
+int r = max(3, 5);</pre>
+
+<h2>类模板</h2>
+
+<pre>template&lt;typename T&gt;
+class Box {
+    T value_;
+public:
+    explicit Box(const T&amp; v) : value_(v) {}
+    const T&amp; get() const { return value_; }
+    void set(const T&amp; v) { value_ = v; }
+};
+
+Box&lt;int&gt; b(42);                     // 必须显式指定
+Box&lt;std::string&gt; s("hello");
+
+// 成员函数在类外定义：
+template&lt;typename T&gt;
+void Box&lt;T&gt;::set(const T&amp; v) {
+    value_ = v;
+}</pre>
+
+<h2>非类型模板参数</h2>
+
+<p>C# 泛型没有这个能力：</p>
+
+<pre>// int 编译期常量作为模板参数
+template&lt;typename T, size_t N&gt;
+class Array {
+    T data_[N];  // 栈上定长数组，无堆分配
+public:
+    constexpr size_t size() const { return N; }
+    T&amp; operator[](size_t i) { return data_[i]; }
+};
+
+Array&lt;int, 100&gt; arr;     // 栈上 100 个 int，不涉及堆
+// std::size(arr) = 100  —— 编译期已知
+
+// 模板参数可以是：整型、枚举、指针、引用
+template&lt;int V&gt;
+struct Constant { static constexpr int value = V; };
+Constant&lt;42&gt; c;</pre>
+
+<p>对比 <code>std::array&lt;int, 100&gt;</code> 和 <code>std::vector&lt;int&gt;(100)</code>：前者大小编译期确定、纯栈内存；后者运行时确定、堆分配。</p>
+
+<h2>模板特化</h2>
+
+<h3>全特化——为特定类型提供不同实现</h3>
+
+<pre>// 通用版本
+template&lt;typename T&gt;
+struct IsVoid {
+    static constexpr bool value = false;
+};
+
+// 全特化版本 —— T = void
+template&lt;&gt;
+struct IsVoid&lt;void&gt; {
+    static constexpr bool value = true;
+};
+
+IsVoid&lt;int&gt;::value;   // false
+IsVoid&lt;void&gt;::value;  // true</pre>
+
+<h3>偏特化——对某类类型特化</h3>
+
+<pre>// 通用版本
+template&lt;typename T&gt;
+struct RemovePointer {
+    using type = T;
+};
+
+// 偏特化 —— 匹配所有指针类型
+template&lt;typename T&gt;
+struct RemovePointer&lt;T*&gt; {
+    using type = T;
+};
+
+RemovePointer&lt;int&gt;::type;     // int
+RemovePointer&lt;int*&gt;::type;    // int（去掉了指针）
+
+// 更实用的例子：对指针类型优化
+template&lt;typename T&gt;
+class Storage {
+    T data_;                  // 通用：存值
+};
+template&lt;typename T&gt;
+class Storage&lt;T*&gt; {            // 指针特化：深拷贝
+    T* data_;
+};</pre>
+
+<h2>模板的编译期与链接</h2>
+
+<p>C# 开发者常犯的错：</p>
+
+<pre>// a.h
+template&lt;typename T&gt;
+T max(T a, T b);    // 只有声明
+
+// a.cpp
+template&lt;typename T&gt;
+T max(T a, T b) {   // 实现
+    return a &gt; b ? a : b;
+}
+
+// main.cpp
+#include "a.h"
+int r = max(3, 5);  // ✗ 链接错误！
+// 编译器在 main.cpp 看不到模板定义，无法实例化</pre>
+
+<p>模板在<strong>实例化时</strong>需要看到完整定义。所以模板实现通常放在头文件中。</p>
+
+<h2>变参模板（C++11）</h2>
+
+<pre>// 可变数量参数
+template&lt;typename... Args&gt;
+void print(Args... args) {
+    // 在 C++17，可直接用折叠表达式
+    (std::cout &lt;&lt; ... &lt;&lt; args) &lt;&lt; "\n";
+}
+
+print(1, "hello", 3.14);  // 1hello3.14
+
+// C++11 用递归展开
+void print_one() {}  // 递归终点
+
+template&lt;typename T, typename... Args&gt;
+void print_one(T first, Args... rest) {
+    std::cout &lt;&lt; first &lt;&lt; " ";
+    print_one(rest...);  // 递归调用
+}
+
+// 完美转发的典型应用（结合之前学的 forward）
+template&lt;typename... Args&gt;
+auto make_unique(Args&amp;&amp;... args) {
+    return std::unique_ptr&lt;T&gt;(
+        new T(std::forward&lt;Args&gt;(args)...)
+    );
+}</pre>
+
+<h2>C++20 Concepts——模板的未来</h2>
+
+<p>传统的模板错误信息是天书——解模板比写模板还难：</p>
+
+<pre>// C++17 及之前：错误信息几百行
+std::vector&lt;int&gt; v;
+std::sort(v.begin(), v.end(), 42);
+// 编译错误："no match for call to '(int) (...)'" 等——天书
+
+// C++20：带 concepts 的约束
+template&lt;typename T&gt;
+concept Comparable = requires(T a, T b) {
+    { a &lt; b } -&gt; std::convertible_to&lt;bool&gt;;
+};
+
+template&lt;Comparable T&gt;
+T max(T a, T b) { return a &gt; b ? a : b; }
+// 错误信息会直接说：T 不满足 Comparable 约束</pre>
+
+<h2>检查理解</h2>
+
+<form class="quiz-question">
+  <p>1. 模板代码通常放在哪里？</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> .cpp 文件</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> 头文件（.h/.hpp）</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> 任意位置</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> 需要 export 关键字</label>
+  <div class="quiz-answer" data-correct="b">模板实例化时编译器需要看到完整定义，所以通常放头文件。放 .cpp 中会导致链接错误。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. 类模板的偏特化指的是？</p>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> 为所有类型提供通用实现</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> 为特定类型提供单独实现</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> 对指针/引用等一类类型特化</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> 只声明不定义</label>
+  <div class="quiz-answer" data-correct="c">全特化是 scoped 到具体类型（T = int），偏特化是匹配一类模式（T* 表示所有指针类型）。函数模板不能偏特化。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. C# 泛型和 C++ 模板的核心机制区别？</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> 两者一样</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> C# 编译期生成代码，C++ 运行时</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> C++ 为每个类型生成独立代码</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> C++ 不能用于容器</label>
+  <div class="quiz-answer" data-correct="c">C++ 模板是编译期源码级展开，每个不同类型生成一份独立二进制代码。C# 泛型是 IL 级共享，运行时专用化。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li>← <a href="0008-stl-containers-internals.html">Lesson 0008: STL 容器底层</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/templates" target="_blank">cppreference: 模板</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/partial_specialization" target="_blank">cppreference: 偏特化</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/variadic_templates" target="_blank">cppreference: 变参模板</a></li>
+</ul>
+
+<div class="footer">
+  <p><strong>有疑问？直接问我！</strong></p>
+  <p>Lesson 0009 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a></p>
+</div>
+
+</body>
+</html>

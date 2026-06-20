@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0004: 移动语义与完美转发</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>移动语义与完美转发</h1>
+<div class="lesson-meta">
+  <span class="tag">C++11</span>
+  <span class="tag">Rvalue References</span>
+  <span class="tag">Interview Hot</span>
+  — Lesson 0004 · ~15 min
+</div>
+
+<p>
+这是区分"会用 C++"和"理解 C++"的分水岭话题。<code>std::move</code>、<code>std::forward</code>、右值引用、引用折叠——每一块都是面试官最爱的追问点。
+</p>
+
+<h2>起点：左值 vs 右值</h2>
+
+<p>要理解移动，先理解 C++ 最基本的分类——<strong>值类别（value categories）</strong>：</p>
+
+<pre>int x = 42;       // x      是左值（有地址，可取&）
+                   // 42     是右值（临时值，无地址）
+
+int&amp; ref = x;      // ref   是左值引用（绑定左值）
+int&amp;&amp; rref = 42;   // rref  是右值引用（绑定右值）
+
+// 核心直觉：
+// 左值   = 有身份、有地址、会长期存在
+// 右值   = 临时值、快消失了、"可以被偷走"</pre>
+
+<table>
+  <tr><th></th><th>左值（lvalue）</th><th>右值（rvalue）</th></tr>
+  <tr><td>有地址？</td><td>✓</td><td>✗</td></tr>
+  <tr><td>可取 &？</td><td>✓</td><td>✗</td></tr>
+  <tr><td>示例</td><td>变量、<code>*ptr</code>、<code>a[i]</code></td><td>字面量、临时对象、<code>std::move()</code> 的结果</td></tr>
+</table>
+
+<h2>右值引用 <code>T&amp;&amp;</code></h2>
+
+<p>C++11 引入了 <code>T&amp;&amp;</code>——只能绑定到右值的引用：</p>
+
+<pre>void foo(int&amp;  lref) { std::cout &lt;&lt; "左值\n"; }
+void foo(int&amp;&amp; rref) { std::cout &lt;&lt; "右值\n"; }
+
+int x = 42;
+foo(x);            // 左值 → 调用 foo(int&amp;)
+foo(42);           // 右值 → 调用 foo(int&amp;&amp;)
+foo(std::move(x)); // 右值 → 调用 foo(int&amp;&amp;)
+// std::move 只是把左值 x 转成了右值引用类型</pre>
+
+<p>这就是 <code>std::move</code> 的本质——<code>static_cast&lt;T&amp;&amp;&gt;(t)</code>，没有运行时开销。</p>
+
+<h2>移动构造/赋值在干什么</h2>
+
+<pre>class Buffer {
+    int* data_;
+    size_t size_;
+public:
+    // 拷贝 —— 复制数据
+    Buffer(const Buffer&amp; other)
+        : data_(new int[other.size_]), size_(other.size_) {
+        std::copy(other.data_, other.data_ + size_, data_);
+        std::cout &lt;&lt; "copy " &lt;&lt; size_ &lt;&lt; " ints\n";
+    }
+
+    // 移动 —— "偷"指针，留下空壳
+    Buffer(Buffer&amp;&amp; other) noexcept
+        : data_(other.data_), size_(other.size_) {
+        other.data_ = nullptr;    // 源对象不再拥有数据
+        other.size_ = 0;
+        std::cout &lt;&lt; "move, stole " &lt;&lt; size_ &lt;&lt; " ints\n";
+    }
+};
+
+Buffer make_buffer() {
+    Buffer b(1000);       // 构造
+    return b;             // 这里发生什么？
+}  // 编译器会尝试移动或 RVO（返回值优化）</pre>
+
+<p>移动后，源对象进入"合法但未指定"的状态——<code>other.data_ = nullptr</code> 保证了析构时不会 double free。</p>
+
+<h2>统一引用（Universal Reference）</h2>
+
+<p><code>T&amp;&amp;</code> 在类型推导语境下有双重含义——这是面试最绕的地方：</p>
+
+<pre>// === 场景 1：已知类型 → 右值引用 ===
+void f(int&amp;&amp; param);          // 必定是右值引用
+
+// === 场景 2：模板类型推导 → 统一引用 ===
+template&lt;typename T&gt;
+void f(T&amp;&amp; param);           // T 被推导后，T&amp;&amp; 可能是左值引用或右值引用
+
+// 规则（引用折叠）：
+// T&amp;   &amp;  → T&amp;      （左值-左值 → 左值）
+// T&amp;   &amp;&amp; → T&amp;      （左值-右值 → 左值）
+// T&amp;&amp;  &amp;  → T&amp;      （右值-左值 → 左值）
+// T&amp;&amp;  &amp;&amp; → T&amp;&amp;     （右值-右值 → 右值）</pre>
+
+<pre>int x = 42;
+
+f(x);    // T = int&amp;  →  T&amp;&amp; = int&amp; &amp;&amp; = int&amp;   → 左值引用
+f(42);   // T = int   →  T&amp;&amp; = int&amp;&amp;           → 右值引用</pre>
+
+<p>判断方法：如果 <code>T&amp;&amp;</code> 涉及类型推导（模板、auto），就是统一引用；否则是右值引用。</p>
+
+<h2><code>std::forward</code> vs <code>std::move</code></h2>
+
+<table>
+  <tr><th></th><th><code>std::move</code></th><th><code>std::forward</code></th></tr>
+  <tr><td>作用</td><td>无条件转右值引用</td><td>有条件转右值引用</td></tr>
+  <tr><td>场景</td><td>已知是右值引用，要触发移动</td><td>统一引用中，保持原始值类别</td></tr>
+  <tr><td>口诀</td><td>右值引用用 move</td><td>统一引用用 forward</td></tr>
+</table>
+
+<pre>// move：确定右值，无条件转
+class Widget {
+    std::string name_;
+public:
+    Widget(Widget&amp;&amp; other)
+        : name_(std::move(other.name_)) {}  // ✓ 确定是右值引用
+};
+
+// forward：统一引用，保留下推类型
+template&lt;typename T&gt;
+void relay(T&amp;&amp; arg) {
+    // 如果传进来的是左值 → 保持左值
+    // 如果传进来的是右值 → 转为右值
+    target(std::forward&lt;T&gt;(arg));
+}
+
+// 经典错误——对统一引用用 move
+template&lt;typename T&gt;
+void relay(T&amp;&amp; arg) {
+    target(std::move(arg));  // ✗ 左值也被转成右值了！
+}</pre>
+
+<blockquote>
+<strong>面试金句</strong>：
+<code>std::move</code> 是无条件的 cast，<code>std::forward</code> 是条件 cast——只有原始实参是右值时才转右值。
+</blockquote>
+
+<h2>检查理解</h2>
+
+<form class="quiz-question">
+  <p>1. <code>std::move(x)</code> 究竟做了什么？</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> 把 x 的内容移到目标</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> 编译期报错</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> static_cast 成右值引用</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> 把 x 置为空</label>
+  <div class="quiz-answer" data-correct="c">正确！<code>std::move</code> 只是 <code>static_cast&lt;T&amp;&amp;&gt;(t)</code>，没有运行时行为。真正移动发生在移动构造函数里。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. 下面哪个是统一引用（universal reference）？</p>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> void f(int&amp;&amp; p)</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> template&lt;typename T&gt; void f(T&amp;&amp; p)</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> void f(const int&amp;&amp; p)</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> template&lt;typename T&gt; void f(std::vector&lt;T&gt;&amp;&amp; p)</label>
+  <div class="quiz-answer" data-correct="b">只有涉及类型推导的 <code>T&amp;&amp;</code> 才是统一引用。a 已知类型，c 有 const，d 有 vector 包裹——都是普通右值引用。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. 统一引用参数中，该用 move 还是 forward？</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> std::move(arg)</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> std::forward&lt;T&gt;(arg)</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> 都不需要，自动选择</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> 直接用 arg</label>
+  <div class="quiz-answer" data-correct="b">正确！统一引用需要 forward 来保持原始值类别。用 move 会把左值也强行转成右值，可能导致意外的移动。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li>← <a href="0003-value-semantics.html">Lesson 0003: 值语义</a></li>
+  <li><a href="0002-ownership-models.html">Lesson 0002: 所有权模型</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/reference" target="_blank">cppreference: 引用</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/utility/move" target="_blank">cppreference: std::move</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/utility/forward" target="_blank">cppreference: std::forward</a></li>
+  <li><a href="../reference/ownership-and-pointers.html">速查：所有权与指针</a></li>
+</ul>
+
+<div class="footer">
+  <p><strong>有疑问？直接问我！</strong></p>
+  <p>Lesson 0004 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a></p>
+</div>
+
+</body>
+</html>

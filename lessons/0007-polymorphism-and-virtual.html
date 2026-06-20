@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0007: 多态与虚函数</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>多态与虚函数</h1>
+<div class="lesson-meta">
+  <span class="tag">C++ Core</span>
+  <span class="tag">OOP</span>
+  <span class="tag">Interview Hot</span>
+  <span class="tag">UE Foundation</span>
+  — Lesson 0007 · ~18 min
+</div>
+
+<p>
+多态是 C++ OOP 的核心。和 C# 不同的是，C++ 的虚函数有<strong>确定的运行时开销</strong>和<strong>明确的内存布局</strong>——理解 vtable 是区分"会用"和"真懂"的分水岭。
+</p>
+
+<h2>C# 的虚函数 vs C++</h2>
+
+<table>
+  <tr><th></th><th>C#</th><th>C++</th></tr>
+  <tr><td>默认函数</td><td>非虚（需加 virtual）</td><td>非虚（需加 virtual）</td></tr>
+  <tr><td>虚函数表</td><td>存在，JIT 可优化</td><td>存在，编译期固定</td></tr>
+  <tr><td>强制重写</td><td><code>abstract</code></td><td><code>pure virtual (=0)</code></td></tr>
+  <tr><td>显式重写</td><td><code>override</code> 可选</td><td><code>override</code>（C++11）可选</td></tr>
+  <tr><td>禁止重写</td><td><code>sealed</code></td><td><code>final</code>（C++11）</td></tr>
+  <tr><td>调用开销</td><td>虚派发 + JIT</td><td>间接跳转（比普通函数慢一点）</td></tr>
+</table>
+
+<h2>基础语法</h2>
+
+<pre>class Animal {
+public:
+    virtual void speak() const {           // virtual —— 允许子类重写
+        std::cout &lt;&lt; "?\n";
+    }
+    virtual ~Animal() = default;            // 虚析构——重要！
+};
+
+class Dog : public Animal {
+public:
+    void speak() const override {           // override（C++11）——显式声明重写
+        std::cout &lt;&lt; "Woof!\n";
+    }
+};
+
+class Cat : public Animal {
+public:
+    void speak() const override {
+        std::cout &lt;&lt; "Meow!\n";
+    }
+};
+
+void make_speak(const Animal&amp; a) {
+    a.speak();  // 运行时决定调哪个版本
+}
+
+Dog dog;
+Cat cat;
+make_speak(dog);  // Woof!
+make_speak(cat);  // Meow!</pre>
+
+<h2>vtable 和 vptr——底层原理</h2>
+
+<p>面试必问题："虚函数是怎么工作的？"</p>
+
+<pre>// 你写的代码：
+class Animal {
+public:
+    virtual void speak();
+    virtual void eat();
+    void walk();      // 非虚函数
+};
+
+// 编译器生成的结构（逻辑等价）：
+class Animal {
+    Animal_vtable* __vptr;     // 隐藏的 vptr——指向 vtable
+public:
+    void speak() { /* 绕行 vtable */ }
+    void eat()   { /* 绕行 vtable */ }
+    void walk()  { /* 直接调用，不走 vtable */ }
+};
+
+// 虚函数表（vtable）——编译期生成，每个类一份
+struct Animal_vtable {
+    void (*speak_ptr)(Animal*);  // 函数指针
+    void (*eat_ptr)(Animal*);
+};
+
+struct Dog_vtable : Animal_vtable {
+    // 重写的 speak_ptr 指向 Dog::speak()
+    // 没重写的 eat_ptr 仍指向 Animal::eat()
+};</pre>
+
+<pre>// 运行时调用过程：
+Animal* a = new Dog();
+a-&gt;speak();
+// 1. 通过 a->__vptr 找到 Dog 的 vtable
+// 2. 从 vtable 中找到 speak_ptr
+// 3. 通过函数指针跳转——间接调用（indirect call）
+
+// 普通函数调用：
+a-&gt;walk();
+// 编译期确定地址——直接调用（direct call）</pre>
+
+<p><strong>虚函数的额外开销</strong>：</p>
+<ul>
+  <li>每个对象多一个 <code>vptr</code> 指针（8 字节 64位）</li>
+  <li>每个虚函数调用多一次间接寻址</li>
+  <li>不能内联（内联在编译期展开，而虚函数在运行时才决定）</li>
+</ul>
+
+<h2>虚析构——为什么必须用</h2>
+
+<pre>class Base {
+public:
+    // ~Base() { }            // 非虚析构——✗ 危险！
+    virtual ~Base() = default; // 虚析构——✓ 安全
+};
+
+class Derived : public Base {
+    int* data_ = new int[1000];
+public:
+    ~Derived() override { delete[] data_; }
+};
+
+// 没有虚析构的后果：
+Base* p = new Derived();
+delete p;  // 只调了 Base::~Base()，不调 Derived::~Derived()
+           // data_ 泄漏！</pre>
+
+<blockquote>
+<strong>黄金规则</strong>：如果一个类有虚函数，<strong>析构函数必须也是虚的</strong>。否则通过基类指针删除派生类对象时行为未定义。
+</blockquote>
+
+<h2>纯虚函数与抽象类</h2>
+
+<pre>class Drawable {
+public:
+    virtual void draw() const = 0;   // 纯虚函数——不提供实现
+    virtual ~Drawable() = default;
+};
+
+// Drawable obj;  // ✗ 不能实例化抽象类
+
+class Circle : public Drawable {
+public:
+    void draw() const override {     // 必须实现，否则也是抽象类
+        std::cout &lt;&lt; "(circle)\n";
+    }
+};</pre>
+
+<table>
+  <tr><th></th><th>C#</th><th>C++</th></tr>
+  <tr><td>抽象方法</td><td><code>abstract void Draw();</code></td><td><code>virtual void draw() = 0;</code></td></tr>
+  <tr><td>抽象类</td><td><code>abstract class</code></td><td>含纯虚函数的类自动为抽象类</td></tr>
+  <tr><td>接口</td><td><code>interface</code></td><td>全纯虚函数的类≈接口</td></tr>
+</table>
+
+<h2>对象切片（Object Slicing）——C++ 特有陷阱</h2>
+
+<p>C# 开发者最容易被这个坑到：</p>
+
+<pre>void slice(Animal a) {        // 传值！不是引用
+    a.speak();                 // 调 Animal::speak()，不是 Dog::speak()
+}
+
+Dog dog;
+slice(dog);                    // 传出 "?" 而不是 "Woof!"
+// ——因为参数是 Animal 值类型，"切掉"了 Dog 的部分
+// 只复制了 Animal 的这部分，vptr 指向 Animal 的 vtable</pre>
+
+<pre>// 正确做法：用引用或指针
+void no_slice(const Animal&amp; a) { a.speak(); }  // ✓ 多态
+void no_slice_ptr(const Animal* a) { a-&gt;speak(); } // ✓ 多态</pre>
+
+<h2>final 与 override</h2>
+
+<pre>class Base {
+    virtual void f();
+    virtual void g();
+};
+
+class Derived : public Base {
+    void f() override;        // ✓ 显式声明重写
+    // void h() override;     // ✗ 编译错误——Base 没有虚函数 h
+
+    void g() final;           // 禁止后续类再重写 g()
+};
+
+class MoreDerived : public Derived {
+    // void g() override;     // ✗ 编译错误——g 在 Derived 中已是 final
+};</pre>
+
+<p>用 <code>override</code> 让编译器帮忙检查：你以为是重写，实际是重载（参数类型不一致）时立刻报错。</p>
+
+<h2>dynamic_cast 与 RTTI</h2>
+
+<pre>class Animal { virtual ~Animal() = default; };
+class Dog : public Animal { void bark(); };
+class Cat : public Animal { void meow(); };
+
+void handle(Animal* a) {
+    // downcast——基类指针转派生类指针
+    if (Dog* d = dynamic_cast&lt;Dog*&gt;(a)) {
+        d-&gt;bark();       // 安全
+    } else if (Cat* c = dynamic_cast&lt;Cat*&gt;(a)) {
+        c-&gt;meow();
+    }
+}
+
+// typeid 运算符
+const std::type_info&amp; t = typeid(*a);
+std::cout &lt;&lt; t.name();  // 实现定义的类名</pre>
+
+<p>RTTI 需要 vtable（虚函数存在时才有 RTTI 信息）。有运行时开销，某些项目关闭 <code>-fno-rtti</code>。</p>
+
+<h2>检查理解</h2>
+
+<form class="quiz-question">
+  <p>1. 每个含虚函数的对象额外携带什么？</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> 一个 vtable 副本</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> 一个 vptr 指向类的 vtable</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> 函数指针的数组</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> 没有额外开销</label>
+  <div class="quiz-answer" data-correct="b">每个对象有一个 vptr（8 字节），指向所属类的 vtable。vtable 每个类一张，所有对象共享。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. 什么是对象切片？</p>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> 基类引用切片了派生类</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> 通过值传递派生类给基类参数</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> 虚函数表被截断</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> 内存对齐导致的问题</label>
+  <div class="quiz-answer" data-correct="b">传值给基类参数时只复制基类部分，丢失派生类数据。vptr 也指向基类的 vtable，导致虚函数调用失效。必须用引用或指针。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. 为什么基类析构函数要声明为 virtual？</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> 为了美观</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> 防止派生类资源泄漏</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> 让编译器自动生成</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> 支持 RTTI</label>
+  <div class="quiz-answer" data-correct="b">通过基类指针 delete 派生类对象时，非虚析构只调基类析构，派生类的资源（堆内存、文件句柄等）不会被释放。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li>← <a href="0006-lambda-expressions.html">Lesson 0006: Lambda</a></li>
+  <li><a href="0005-const-correctness.html">Lesson 0005: const</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/virtual" target="_blank">cppreference: virtual</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/dynamic_cast" target="_blank">cppreference: dynamic_cast</a></li>
+</ul>
+
+<div class="footer">
+  <p><strong>有疑问？直接问我！</strong></p>
+  <p>Lesson 0007 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a></p>
+</div>
+
+</body>
+</html>

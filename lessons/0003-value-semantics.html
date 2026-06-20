@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0003: 值语义——C++ 的默认行为为什么不同</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>值语义</h1>
+<div class="lesson-meta">
+  <span class="tag">C++ Core</span>
+  <span class="tag">Value Semantics</span>
+  <span class="tag">Rule of Three</span>
+  — Lesson 0003 · ~15 min
+</div>
+
+<p>
+这是 C# 开发者转 C++ 时<strong>最颠覆认知</strong>的一课。理解了它，你才真正理解为什么 C++ 的 class 和 C# 的 class 名字一样、行为完全不同。
+</p>
+
+<h2>C# 的直觉：引用语义</h2>
+
+<pre>// C# 代码
+var a = new List&lt;string&gt;();
+var b = a;       // b 指向同一对象
+b.Add("hello");
+Console.WriteLine(a.Count);  // 输出 1 —— a 也变了</pre>
+
+<p>
+在 C# 中，<code>class</code> 变量始终是<strong>引用</strong>。<code>b = a</code> 的意思是"让 b 指向 a 指向的同一对象"。变量是<strong>对象的别名</strong>。
+</p>
+
+<h2>C++ 的默认：值语义</h2>
+
+<pre>// C++ 代码
+std::vector&lt;int&gt; a = {1, 2, 3};
+std::vector&lt;int&gt; b = a;   // b 是 a 的独立拷贝
+b.push_back(4);
+std::cout &lt;&lt; a.size();    // 输出 3 —— a 不受影响
+
+// 修改 b 完全不影响 a
+// 因为它们拥有各自独立的内存</pre>
+
+<p>
+在 C++ 中，变量就是<strong>对象本身</strong>。<code>b = a</code> 的意思是"复制 a 的全部内容到 b"。两个独立的对象，各自管理自己的生命周期。
+</p>
+
+<h2>为什么会有这种区别？</h2>
+
+<table>
+  <tr><th></th><th>C# (引用语义)</th><th>C++ (值语义)</th></tr>
+  <tr><td>变量是</td><td>对象的引用（相当于指针）</td><td>对象本身</td></tr>
+  <tr><td>赋值</td><td>复制引用，对象唯一</td><td>复制对象，两个独立</td></tr>
+  <tr><td>函数传参</td><td>默认传引用（不复制）</td><td>默认传值（复制整个对象）</td></tr>
+  <tr><td>生命周期</td><td>GC 管理</td><td>RAII + 所有权</td></tr>
+  <tr><td>性能直觉</td><td>传参很快（就是传指针）</td><td>可能昂贵（大对象复制）</td></tr>
+</table>
+
+<p>这条差异贯穿 C++ 的一切设计。理解它是理解 C++ 的钥匙。</p>
+
+<h2>值语义 + RAII = 安全</h2>
+
+<p>你可能会想："每次赋值都复制整块内存，不是很浪费吗？"<br>
+是的，所以 C++11 引入了<strong>移动语义（move semantics）</strong>——稍后就来。但先理解为什么值语义存在：</p>
+
+<pre>void process() {
+    std::vector&lt;int&gt; data = load_big_data();  // 本地变量
+    // 处理 data...
+}  // data 析构，自动释放
+
+// 值语义保证：每个对象只有一个 owner
+// 没有 GC 也不需要——因为每个对象清清楚楚属于谁</pre>
+
+<p>值语义 + RAII = 没有 GC，但有明确的所有权和确定性的销毁。</p>
+
+<h2>陷阱：浅拷贝（shallow copy）</h2>
+
+<p>如果类里有原始指针，默认拷贝是<strong>按位复制（shallow copy）</strong>：</p>
+
+<pre>class Bad {
+    int* data_;
+public:
+    Bad(size_t n) : data_(new int[n]) {}
+    ~Bad() { delete[] data_; }
+    // 没有定义拷贝构造函数！
+};
+
+void disaster() {
+    Bad a(100);
+    Bad b = a;  // ✗ 默认拷贝：b.data_ = a.data_（指向同一地址）
+}  // b 析构 → delete data_
+   // a 析构 → delete data_ 再次！  → double free！</pre>
+
+<p>
+<strong>double free</strong> 是未定义行为（undefined behavior）。可能崩，可能不崩，一切皆有可能——最可怕的 bug。
+</p>
+
+<h2>Rule of Three（三法则）</h2>
+
+<p>这条规则直接来自上面的陷阱：</p>
+
+<blockquote>
+如果类需要自定义<strong>析构函数</strong>，它几乎一定也需要自定义<strong>拷贝构造函数</strong>和<strong>拷贝赋值运算符</strong>。
+</blockquote>
+
+<pre>class ManagedBuffer {
+    int* data_;
+    size_t size_;
+public:
+    // 构造函数
+    explicit ManagedBuffer(size_t n)
+        : data_(new int[n]), size_(n) {}
+
+    // 析构函数
+    ~ManagedBuffer() { delete[] data_; }
+
+    // 拷贝构造 —— 深拷贝
+    ManagedBuffer(const ManagedBuffer& other)
+        : data_(new int[other.size_])
+        , size_(other.size_) {
+        std::copy(other.data_, other.data_ + size_, data_);
+    }
+
+    // 拷贝赋值 —— 先释放旧资源，再深拷贝
+    ManagedBuffer& operator=(const ManagedBuffer& other) {
+        if (this != &other) {           // 防止自赋值
+            delete[] data_;             // 释放自己
+            size_ = other.size_;
+            data_ = new int[size_];     // 分配新内存
+            std::copy(other.data_, other.data_ + size_, data_);
+        }
+        return *this;
+    }
+};</pre>
+
+<p>现在 <code>b = a</code> 是安全的——<code>b</code> 有自己的独立拷贝，不会 double free。</p>
+
+<h2>Rule of Five（五法则）——C++11</h2>
+
+<p>C++11 引入了<strong>移动语义</strong>，三法则扩展为五法则：</p>
+
+<table>
+  <tr><th>特殊成员函数</th><th>说明</th></tr>
+  <tr><td>析构函数</td><td>释放资源</td></tr>
+  <tr><td>拷贝构造函数</td><td>复制对象（深拷贝）</td></tr>
+  <tr><td>拷贝赋值运算符</td><td>复制赋值</td></tr>
+  <tr><td><strong>移动构造函数</strong></td><td><strong>"偷"走资源，留下空壳</strong></td></tr>
+  <tr><td><strong>移动赋值运算符</strong></td><td><strong>移动赋值</strong></td></tr>
+</table>
+
+<pre>// 移动构造 —— "偷"资源，不拷贝
+ManagedBuffer(ManagedBuffer&& other) noexcept
+    : data_(other.data_), size_(other.size_) {
+    other.data_ = nullptr;   // 留下空壳
+    other.size_ = 0;
+}
+
+// 移动赋值
+ManagedBuffer& operator=(ManagedBuffer&& other) noexcept {
+    if (this != &other) {
+        delete[] data_;               // 释放自己
+        data_ = other.data_;           // 偷过来
+        size_ = other.size_;
+        other.data_ = nullptr;         // 留下空壳
+        other.size_ = 0;
+    }
+    return *this;
+}</pre>
+
+<pre>std::vector&lt;ManagedBuffer&gt; bufs;
+bufs.push_back(ManagedBuffer(1024));
+// 临时对象 → 移动构造，"偷"走资源，零拷贝开销</pre>
+
+<h2>值语义 + 移动语义 = 最佳实践</h2>
+
+<p>完整的法则现在变成了：</p>
+
+<blockquote>
+<strong>Rule of Zero</strong>：尽量使用标准库组件（vector, string, unique_ptr）当成员，编译器自动生成的拷贝/移动/析构就够了。<br>
+<strong>Rule of Five</strong>：如果必须手写资源管理，五个函数都要考虑。
+</blockquote>
+
+<pre>// Rule of Zero —— 最佳实践
+class Widget {
+    std::vector&lt;int&gt; data_;    // 自动管理
+    std::string name_;         // 自动管理
+    // 不需要析构函数、拷贝构造、移动构造——编译器生成的就能用
+};</pre>
+
+<h2>检查理解</h2>
+
+<form class="quiz-question">
+  <p>1. C++ 中 <code>Widget b = a;</code> 默认做什么？</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> b 成为 a 的别名</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> 拷贝 a 的全部内容到 b</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> 编译错误</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> 移动 a 的资源到 b</label>
+  <div class="quiz-answer" data-correct="b">正确！C++ 默认是值语义——复制整个对象，两个独立副本。这和 C# 完全不同。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. 为什么需要 Rule of Three？</p>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> 为了代码更可读</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> 防止浅拷贝导致的 double free</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> 让编译器生成更好的代码</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> C++ 语法必须这样写</label>
+  <div class="quiz-answer" data-correct="b">正确！含原始指针的类默认浅拷贝会导致两个对象指向同一内存、析构时 double free。Rule of Three 提供深拷贝来避免。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. 移动构造和拷贝构造的关键区别？</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> 移动构造更快但更危险</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> 移动构造"偷"资源，源对象变空壳</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> 它们没有区别</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> 移动构造不能用于临时对象</label>
+  <div class="quiz-answer" data-correct="b">正确！拷贝构造复制数据，移动构造"偷"走指针所有权、把源置空。这就是<code>std::move</code>的本质——转交所有权。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>下节预告</h2>
+<p>
+值语义 + 移动语义说到了 <code>std::move</code>。下一课深入<strong>移动语义与完美转发</strong>，彻底搞懂 <code>std::move</code> 和 <code>std::forward</code> 的区别——面试中区分高级和普通候选人的经典考点。
+</p>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li><a href="../reference/ownership-and-pointers.html">速查：所有权与指针</a></li>
+  <li>← <a href="0002-ownership-models.html">Lesson 0002: 所有权模型</a></li>
+  <li><a href="0001-raii-foundation.html">Lesson 0001: RAII</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/rule_of_three" target="_blank">cppreference: Rule of Three/Five/Zero</a></li>
+</ul>
+
+<div class="footer">
+  <p><strong>有疑问？直接问我！</strong></p>
+  <p>Lesson 0003 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a></p>
+</div>
+
+</body>
+</html>

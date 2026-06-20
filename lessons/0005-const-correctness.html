@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0005: const 正确性</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>const 正确性</h1>
+<div class="lesson-meta">
+  <span class="tag">C++ Core</span>
+  <span class="tag">Const Correctness</span>
+  <span class="tag">Interview Medium</span>
+  — Lesson 0005 · ~15 min
+</div>
+
+<p>
+<code>const</code> 是 C++ 最被低估的特性。它不只是一个关键字——它是一种<strong>设计契约</strong>。模板、lambda、STL 算法，全都在 const 正确性的基础上构建。
+</p>
+
+<h2>先从 C# 对比说起</h2>
+
+<table>
+  <tr><th></th><th>C#</th><th>C++</th></tr>
+  <tr><td>不可变变量</td><td><code>readonly</code>（运行时）<br><code>const</code>（编译期）</td><td><code>const</code>（两者都占）</td></tr>
+  <tr><td>方法承诺不改对象</td><td>无语言支持（全靠约定）</td><td><code>void f() const;</code></td></tr>
+  <tr><td>"只读传参"</td><td><code>in</code> 关键字（C# 7.2+）</td><td><code>const T&amp;</code></td></tr>
+  <tr><td>能绕过 const？</td><td>反射</td><td><code>const_cast</code>（应避免）</td></tr>
+</table>
+
+<p>C# 的 <code>const</code> 只对内置类型和字符串有效，<code>readonly</code> 只能用于字段，而且没有"const 成员函数"的概念。C++ 的 const 是一整套贯穿类型系统的约束体系。</p>
+
+<h2>三种 const 位置</h2>
+
+<pre>const int x = 42;        // const 变量——不可修改
+// x = 43;               // ✗ 编译错误
+
+// const 的位置语义：
+int const a = 42;        // 等价于 const int a
+// const 在类型左边还是右边没区别
+// 但 const 在 * 左边还是右边有区别！</pre>
+
+<h2>const 与指针——四种组合</h2>
+
+<pre>int value = 42;
+const int const_val = 100;
+
+// 1. 指针指向 const int（不可通过指针修改）
+const int* p = &amp;const_val;
+// *p = 50;              // ✗
+p = &amp;value;              // ✓ 指针本身可以换指向
+
+// 2. 等价写法
+int const* p2 = &amp;const_val;  // 和上面一样
+
+// 3. 指针本身是 const（不能换指向）
+int* const p3 = &amp;value;
+*p3 = 50;                // ✓ 目标可修改
+// p3 = &amp;const_val;     // ✗
+
+// 4. 目标和指针都 const
+const int* const p4 = &amp;const_val;
+// *p4 = 50;             // ✗
+// p4 = &amp;value;         // ✗</pre>
+
+<p>记忆口诀：<strong>const 在 * 左边 → 目标是 const；const 在 * 右边 → 指针本身是 const</strong></p>
+
+<h2>const 成员函数</h2>
+
+<p>这是 C++ 独有的特性——成员函数后加 <code>const</code> 承诺不修改对象：</p>
+
+<pre>class Widget {
+    int data_ = 0;
+    mutable int cache_ = 0;  // mutable —— 即使 const 也能改
+public:
+    // const 成员函数——只读
+    int read() const {
+        // data_ = 42;       // ✗ 编译错误
+        cache_ = 99;         // ✓ mutable 字段可以改
+        return data_;
+    }
+
+    // 非 const 成员函数——读写
+    void set(int v) {
+        data_ = v;
+    }
+};
+
+void use(const Widget&amp; w) {
+    w.read();   // ✓ const 对象只能调用 const 成员函数
+    // w.set(42); // ✗ 编译错误——set 不是 const 的
+}
+
+void use(Widget&amp; w) {
+    w.read();   // ✓ 非 const 对象也能调用 const 函数
+    w.set(42);  // ✓ 非 const 对象可以调用非 const 函数
+}</pre>
+
+<blockquote>
+<strong>核心设计原则</strong>：
+<br>
+能加 const 的地方都加。const 成员函数意味着"读这个对象不会改变它"——没有 const 标记的函数暗示"会修改内部状态"。
+</blockquote>
+
+<h2>const 重载</h2>
+
+<p>C++ 允许 const 和非 const 版本共存——最常见的用途是 <code>operator[]</code>：</p>
+
+<pre>class Buffer {
+    int data_[100];
+public:
+    // 用于普通对象——返回可修改引用
+    int&amp; operator[](size_t i) {
+        return data_[i];
+    }
+    // 用于 const 对象——返回只读引用
+    const int&amp; operator[](size_t i) const {
+        return data_[i];
+    }
+};
+
+void use() {
+    Buffer buf;
+    buf[0] = 42;           // 调用非 const 版本
+
+    const Buffer&amp; cb = buf;
+    // cb[0] = 42;         // ✗ 编译错误
+    int x = cb[0];          // 调用 const 版本
+}</pre>
+
+<p>这也解释了为什么 <code>const T&amp;</code> 传参这么重要——它让编译器能<strong>检查你不会无意修改</strong>。</p>
+
+<h2>const 与生命周期</h2>
+
+<p>const 引用一个有趣特性：它可以延长临时对象的生命周期。</p>
+
+<pre>std::string create() { return "hello"; }
+
+void use() {
+    const std::string&amp; s = create();  // 延长临时对象的寿命
+    // ↑ 临时 string 会活到 s 离开作用域为止
+    std::cout &lt;&lt; s;                    // 安全
+}
+
+// 但它对右值引用同样适用：
+std::string&amp;&amp; s2 = create();          // 右值引用也延命</pre>
+
+<h2>constexpr vs const</h2>
+
+<p>面试容易混淆的两个东西：</p>
+
+<table>
+  <tr><th></th><th><code>const</code></th><th><code>constexpr</code></th></tr>
+  <tr><td>含义</td><td>运行时不可修改</td><td>编译期常量（且不可修改）</td></tr>
+  <tr><td>求值时机</td><td>运行时</td><td>编译期（若可能）</td></tr>
+  <tr><td>可用于数组大小？</td><td>✗（runtime const 不行）</td><td>✓</td></tr>
+  <tr><td>可用于函数？</td><td>✗</td><td>✓（C++11+）</td></tr>
+</pre>
+
+<pre>int x = rand();
+const int a = x;           // ✓ 运行时 const
+
+constexpr int b = 42;       // ✓ 编译期已知
+// constexpr int c = x;     // ✗ 编译错误——x 不是编译期常量
+
+int arr[a];                 // ✗ 有些编译器拒绝——a 不是编译期常量
+int arr[b];                 // ✓ b 是编译期常量
+
+constexpr int square(int n) {
+    return n * n;           // C++14 起可以用循环等逻辑
+}
+int result = square(5);     // 编译期就算好了</pre>
+
+<h2>mutable——const 的"后门"</h2>
+
+<p>偶尔需要在 const 成员函数里修改某些字段（缓存、引用计数、锁）：</p>
+
+<pre>class Object {
+    mutable std::once_flag init_flag_;
+    mutable std::string cached_expensive_;
+public:
+    const std::string&amp; get_expensive() const {
+        // 即使函数是 const，也能初始化缓存
+        std::call_once(init_flag_, [this] {
+            cached_expensive_ = compute_expensive();
+        });
+        return cached_expensive_;
+    }
+};</pre>
+
+<p>这叫<strong>逻辑 const（logical constness）</strong>——从外部看对象没变，内部缓存可以变。别滥用，只在真正的内部实现细节上用。</p>
+
+<h2>检查理解</h2>
+
+<form class="quiz-question">
+  <p>1. <code>const int* p</code> 中 const 约束什么？</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> 指针不能被修改</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> 目标 object 不能被修改</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> 两者都不能修改</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> 编译期报错</label>
+  <div class="quiz-answer" data-correct="b">const 在 * 左边 → 目标 const；在 * 右边 → 指针本身 const。<code>const int*</code> 是"指向 const int 的指针"，目标不可改，指针可以换指向。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. const 对象能调用非 const 成员函数吗？</p>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> 可以，没有限制</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> 不能，编译错误</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> 只有在 mutable 字段时才可以</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> 运行时检查决定</label>
+  <div class="quiz-answer" data-correct="b">const 对象只能调用 const 成员函数。非 const 函数可能修改对象，const 引用/指针不允。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. constexpr 和 const 的核心区别是什么？</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> 没有区别，是同义词</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> constexpr 保证编译期求值</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> constexpr 是 const 的子集</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> const 修饰类型，constexpr 修饰函数</label>
+  <div class="quiz-answer" data-correct="b">const 只保证不修改，可以在运行时才确定。constexpr 必须在编译期就能求值。所有 constexpr 变量也是 const，反过来不成立。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li>← <a href="0004-move-semantics-and-forwarding.html">Lesson 0004: 移动语义</a></li>
+  <li><a href="../reference/ownership-and-pointers.html">速查：所有权与指针（含 &、&&、* 对比）</a></li>
+  <li><a href="https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rl-const" target="_blank">C++ Core Guidelines: const</a></li>
+</ul>
+
+<div class="footer">
+  <p><strong>有疑问？直接问我！</strong></p>
+  <p>Lesson 0005 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a></p>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>0008: STL 容器底层实现</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>STL 容器底层实现</h1>
+<div class="lesson-meta">
+  <span class="tag">STL</span>
+  <span class="tag">Data Structure</span>
+  <span class="tag">Interview Hot</span>
+  <span class="tag">Code Output</span>
+  — Lesson 0008 · ~18 min
+</div>
+
+<p>
+C++ STL 容器是笔试和面试的"题库大头"。vector、map、unordered_map 的底层、扩容、迭代器失效——几乎每场必问。
+</p>
+
+<h2>容器选型速查</h2>
+
+<table>
+  <tr><th>容器</th><th>底层</th><th>有序？</th><th>查找</th><th>插入/删除</th><th>迭代器失效</th></tr>
+  <tr><td><code>vector</code></td><td>连续数组</td><td>✓</td><td>O(1) 随机</td><td>O(n) 尾 O(1) 均摊</td><td>扩容全失效</td></tr>
+  <tr><td><code>deque</code></td><td>分段连续</td><td>✓</td><td>O(1) 随机</td><td>首尾 O(1)</td><td>中插全失效</td></tr>
+  <tr><td><code>list</code></td><td>双向链表</td><td>✓</td><td>O(n)</td><td>O(1)（已有位置）</td><td>不失效（除被删元素）</td></tr>
+  <tr><td><code>forward_list</code></td><td>单向链表</td><td>✓</td><td>O(n)</td><td>O(1)（已有位置）</td><td>不失效</td></tr>
+  <tr><td><code>map</code></td><td>红黑树</td><td>✓</td><td>O(log n)</td><td>O(log n)</td><td>不失效</td></tr>
+  <tr><td><code>multimap</code></td><td>红黑树</td><td>✓</td><td>O(log n)</td><td>O(log n)</td><td>不失效</td></tr>
+  <tr><td><code>set</code></td><td>红黑树</td><td>✓</td><td>O(log n)</td><td>O(log n)</td><td>不失效</td></tr>
+  <tr><td><code>multiset</code></td><td>红黑树</td><td>✓</td><td>O(log n)</td><td>O(log n)</td><td>不失效</td></tr>
+  <tr><td><code>unordered_map</code></td><td>哈希表</td><td>✗</td><td>O(1) 均摊</td><td>O(1) 均摊</td><td>rehash 全失效</td></tr>
+  <tr><td><code>unordered_set</code></td><td>哈希表</td><td>✗</td><td>O(1) 均摊</td><td>O(1) 均摊</td><td>rehash 全失效</td></tr>
+</table>
+
+<h2>vector——动态数组</h2>
+
+<p>面试最高频的容器。连续内存、随机访问、尾部操作快、中间插入慢。</p>
+
+<pre>std::vector&lt;int&gt; v;
+v.push_back(1);  // 初始空间用完？需要扩容
+
+// vector 内部结构（逻辑等价）：
+// T* begin_;       // 指向第一个元素
+// T* end_;         // 指向最后一个元素的下一个
+// T* capacity_;    // 指向已分配空间的末尾
+
+// 内存布局：| 1 | 2 | 3 | . | . |
+//            ^       ^       ^
+//          begin   end    capacity</pre>
+
+<h3>扩容机制</h3>
+
+<pre>std::vector&lt;int&gt; v;
+auto cap = v.capacity();
+for (int i = 0; i &lt; 100; ++i) {
+    v.push_back(i);
+    if (v.capacity() != cap) {
+        // 扩容时 capacity() 翻倍（大多数实现）
+        // 1, 2, 4, 8, 16, 32, 64, 128...
+        std::cout &lt;&lt; "扩容: " &lt;&lt; cap &lt;&lt; " → " &lt;&lt; v.capacity() &lt;&lt; "\n";
+        cap = v.capacity();
+    }
+}</pre>
+
+<p>扩容过程：</p>
+<ol>
+  <li>分配新内存块（旧空间 × 1.5~2 倍，实现相关）</li>
+  <li>把旧元素<strong>移动</strong>到新内存（C++11 起，强异常保证时退化为拷贝）</li>
+  <li>析构旧元素，释放旧内存</li>
+</ol>
+
+<pre>// 笔试常考：用 reserve 预分配避免扩容
+std::vector&lt;int&gt; v;
+v.reserve(1000);  // 确保 capacity >= 1000，后续 push_back 不扩容
+for (int i = 0; i &lt; 1000; ++i) v.push_back(i);  // 0 次扩容</pre>
+
+<h3>迭代器失效</h3>
+
+<pre>std::vector&lt;int&gt; v = {1, 2, 3, 4, 5};
+auto it = v.begin() + 2;  // 指向 3
+
+v.push_back(6);            // 如果扩容了——it 失效！
+// *it;                    // 未定义行为——可能访问已释放内存
+
+// 删除也会让指向被删元素之后的迭代器失效
+auto it2 = v.begin() + 3;
+v.erase(v.begin() + 1);
+// it2 可能失效（取决于实现，但标准说指向被删点之后的都失效）</pre>
+
+<h3>vector<bool> 特化</h3>
+
+<p>面试陷阱：<code>vector&lt;bool&gt;</code> 不是存储 <code>bool</code> 的数组，而是<strong>位压缩</strong>的：</p>
+
+<pre>std::vector&lt;bool&gt; v = {true, false, true};
+
+// 问题：v[0] 返回的不是 bool&amp;（因为不能返回单个位的引用）
+auto val = v[0];        // ✓ operator[] 返回代理对象转 bool
+// bool&amp; ref = v[0];    // ✗ 编译错误！不能绑定到代理对象
+// 需要 auto&amp;&amp; 或写 const auto&amp;</pre>
+
+<h2>deque——双端队列</h2>
+
+<p>面试中常被问的：vector 头插太慢怎么办？deque！</p>
+
+<pre>std::deque&lt;int&gt; d;
+d.push_back(1);   // ✓
+d.push_front(2);  // ✓ O(1)——vector 是 O(n)
+
+// 底层分段连续数组：
+// [块0] → [块1] → [块2] → ...（块大小固定）
+// 一个中控数组（map）管理各块的指针
+// 随机访问：块索引 * 块大小 + 块内偏移</pre>
+
+<p>deque 的随机访问 O(1)，但比 vector 多一次间接寻址。首尾插入 O(1)，中间插入 O(n)。</p>
+
+<h2>list——双向链表</h2>
+
+<pre>std::list&lt;int&gt; lst = {1, 2, 3};
+auto it = lst.begin();
+lst.insert(it, 0);   // O(1)——已知位置
+// lst: 0, 1, 2, 3
+
+lst.erase(it);        // O(1)
+// lst: 0, 2, 3（it 指向的元素被删，it 失效）
+
+// 优势：插入不使其他迭代器失效（除了被删元素的）
+// 劣势：无随机访问，每个元素额外 2 个指针开销（64位 16 字节）</pre>
+
+<h2>map——红黑树</h2>
+
+<pre>// 底层：红黑树——自平衡二叉搜索树
+// 有序：O(log n) 插入/查找/删除
+// 迭代顺序就是 key 的升序
+
+std::map&lt;std::string, int&gt; scores;
+scores["Alice"] = 95;      // 插入或修改
+scores["Bob"] = 87;
+
+// operator[] 行为特殊：
+int v = scores["Charlie"]; // 如果不存在，插入 value 初始化为 0！
+// 所以查询最好用 find：
+auto it = scores.find("Charlie");
+if (it != scores.end()) {
+    // it->first, it->second
+}
+
+// 迭代器不会因插入/删除其他元素而失效
+// 只有被删元素的迭代器失效</pre>
+
+<h2>unordered_map——哈希表</h2>
+
+<pre>// 底层：哈希表（桶数组 + 链表）
+// 无序：O(1) 均摊 插入/查找/删除
+// 实际性能取决于哈希函数质量和负载因子
+
+std::unordered_map&lt;std::string, int&gt; um;
+um.reserve(100);  // 预分配桶，减少 rehash
+
+// rehash：当负载因子超过阈值时
+// 重新分配桶数组 → 所有迭代器失效
+
+// 自定义类型作为 key 需要提供哈希函数
+struct Person {
+    std::string name;
+    int age;
+};
+struct PersonHash {
+    std::size_t operator()(const Person&amp; p) const {
+        return std::hash&lt;std::string&gt;{}(p.name)
+             ^ (std::hash&lt;int&gt;{}(p.age) &lt;&lt; 1);
+    }
+};
+std::unordered_map&lt;Person, int, PersonHash&gt; registry;</pre>
+
+<h2>笔试高频：迭代器失效汇总</h2>
+
+<table>
+  <tr><th>操作</th><th>vector</th><th>deque</th><th>list</th><th>map/set</th><th>unordered_map/set</th></tr>
+  <tr><td>读（不修改）</td><td>不失效</td><td>不失效</td><td>不失效</td><td>不失效</td><td>不失效</td></tr>
+  <tr><td>尾插</td><td>扩容则全失效</td><td>不失效</td><td>不失效</td><td>不失效</td><td>rehash 则全失效</td></tr>
+  <tr><td>头插</td><td>全失效（O(n)）</td><td>不失效</td><td>不失效</td><td>不失效</td><td>rehash 则全失效</td></tr>
+  <tr><td>中间插入</td><td>全失效</td><td>全失效</td><td>不失效</td><td>不失效</td><td>rehash 则全失效</td></tr>
+  <tr><td>删除元素</td><td>被删点之后全失效</td><td>实现相关</td><td>仅被删元素失效</td><td>仅被删元素失效</td><td>仅被删元素失效</td></tr>
+</table>
+
+<h2>选型决策链（面试常用）</h2>
+
+<pre>需要连续内存以兼容 C API？       → vector
+需要随机访问且尾部操作居多？       → vector
+需要双端操作？                    → deque
+需要任意位置 O(1) 插入且不关心查找？→ list
+需要有序键值对且 O(log n) 查找？   → map
+只需要 O(1) 查找且无序？           → unordered_map
+元素唯一且有序？                   → set
+元素唯一且无序？                   → unordered_set</pre>
+
+<h2>检查理解</h2>
+
+<form class="quiz-question">
+  <p>1. vector 扩容时 capacity 通常变为原来的多少？</p>
+  <label class="quiz-option"><input type="radio" name="q1" value="a"> 固定+1</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="b"> 1.5~2 倍（实现相关）</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="c"> 每次都翻三倍</label>
+  <label class="quiz-option"><input type="radio" name="q1" value="d"> 不变，每次扩容固定数量</label>
+  <div class="quiz-answer" data-correct="b">MSVC 1.5 倍，GCC/Clang 2 倍。选择乘性增长来保证 push_back 均摊 O(1)。</div>
+</form>
+
+<form class="quiz-question">
+  <p>2. map 和 unordered_map 底层分别是什么？</p>
+  <label class="quiz-option"><input type="radio" name="q2" value="a"> 哈希表 / 跳表</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="b"> 红黑树 / 哈希表</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="c"> 二叉搜索树 / 红黑树</label>
+  <label class="quiz-option"><input type="radio" name="q2" value="d"> B 树 / 哈希表</label>
+  <div class="quiz-answer" data-correct="b">map = 红黑树（自平衡 BST），O(log n)；unordered_map = 哈希表，O(1) 均摊。</div>
+</form>
+
+<form class="quiz-question">
+  <p>3. vector 扩容时现有迭代器发生了什么？</p>
+  <label class="quiz-option"><input type="radio" name="q3" value="a"> 全部继续有效</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="b"> 全部失效</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="c"> 只有 end 失效</label>
+  <label class="quiz-option"><input type="radio" name="q3" value="d"> 只有被插入位置之后的失效</label>
+  <div class="quiz-answer" data-correct="b">扩容分配新内存、移动元素、释放旧内存。所有指向旧内存的迭代器、指针、引用全部失效。</div>
+</form>
+
+<button class="btn" onclick="revealAnswers()">显示所有答案</button>
+
+<script>
+function revealAnswers() {
+  document.querySelectorAll('.quiz-answer').forEach(el => {
+    el.style.display = 'block';
+  });
+}
+</script>
+
+<h2>延伸阅读</h2>
+<ul>
+  <li>← <a href="0007-polymorphism-and-virtual.html">Lesson 0007: 多态与虚函数</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/container" target="_blank">cppreference: 容器库</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/container/vector" target="_blank">cppreference: vector</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/container/unordered_map" target="_blank">cppreference: unordered_map</a></li>
+</ul>
+
+<div class="footer">
+  <p><strong>有疑问？直接问我！</strong></p>
+  <p>Lesson 0008 · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a></p>
+</div>
+
+</body>
+</html>

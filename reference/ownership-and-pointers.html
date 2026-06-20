@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ownership & Pointers — 快速参考</title>
+<link rel="stylesheet" href="../assets/lesson.css">
+</head>
+<body>
+
+<h1>所有权与指针速查</h1>
+<div class="lesson-meta">
+  <span class="tag">Reference</span>
+  <span class="tag">C++11+</span>
+  — 谁拥有，谁释放
+</div>
+
+<h2>指针类型总览</h2>
+
+<table>
+  <tr><th>类型</th><th>所有权</th><th>开销</th><th>用途</th></tr>
+  <tr>
+    <td><code>T*</code></td>
+    <td>无（观察者）</td>
+    <td>无</td>
+    <td>只读访问，不管理生命周期</td>
+  </tr>
+  <tr>
+    <td><code>T&</code></td>
+    <td>无（观察者）</td>
+    <td>无</td>
+    <td>与 T* 同，不能为 null</td>
+  </tr>
+  <tr>
+    <td><code>std::unique_ptr&lt;T&gt;</code></td>
+    <td>独占</td>
+    <td>接近于零</td>
+    <td>默认选择，唯一所有者</td>
+  </tr>
+  <tr>
+    <td><code>std::shared_ptr&lt;T&gt;</code></td>
+    <td>共享</td>
+    <td>控制块 + 原子计数</td>
+    <td>多个所有者共享对象</td>
+  </tr>
+  <tr>
+    <td><code>std::weak_ptr&lt;T&gt;</code></td>
+    <td>无（观察者）</td>
+    <td>与控制块关联</td>
+    <td>打破循环引用，配合 shared_ptr</td>
+  </tr>
+</table>
+
+<h2>黄金规则</h2>
+
+<pre>// 需要用智能指针的场景
+auto ptr = std::make_unique&lt;Widget&gt;();   // ✓ 正确
+auto sptr = std::make_shared&lt;Widget&gt;();  // ✓ 正确
+
+// 不需要的场景——函数参数只读
+void process(const Widget* w);            // ✓ 观察者
+void process(const Widget& w);            // ✓ 更推荐（不为 null）
+
+// 危险的旧风格
+Widget* w = new Widget();                 // ✗ 裸指针管理所有权
+delete w;                                 // 忘了 = 泄漏</pre>
+
+<h2>三种智能指针详解</h2>
+
+<h3>std::unique_ptr（独占所有权）</h3>
+
+<pre>#include &lt;memory&gt;
+
+auto ptr = std::make_unique&lt;int&gt;(42);
+// auto copy = ptr;        // ✗ 编译错误——禁止拷贝
+auto moved = std::move(ptr);  // ✓ 转移所有权
+// ptr 现在为 nullptr
+
+void take_ownership(std::unique_ptr&lt;Widget&gt; w);  // 传入即转移
+void borrow(const Widget& w);                     // 仅借阅</pre>
+
+<p>零开销抽象——和裸指针大小一样（无自定义 deleter 时）。默认首选。</p>
+
+<h3>std::shared_ptr（共享所有权）</h3>
+
+<pre>auto a = std::make_shared&lt;Widget&gt;();
+{
+    auto b = a;  // 引用计数 2
+    // a 和 b 都可正常使用
+}  // b 销毁，计数降为 1
+// a 销毁，计数 0 → 释放对象</pre>
+
+<p>使用 atomically 引用计数。拷贝有开销。有循环引用风险。</p>
+
+<h3>std::weak_ptr（非拥有观察者）</h3>
+
+<pre>auto shared = std::make_shared&lt;Widget&gt;();
+std::weak_ptr&lt;Widget&gt; weak = shared;  // 不增加引用计数
+
+// 使用前必须 lock()
+if (auto locked = weak.lock()) {
+    locked->do_something();  // 对象还在
+} else {
+    // 对象已被其他 shared_ptr 释放
+}</pre>
+
+<p>典型用途：打破 shared_ptr 循环引用，缓存系统。</p>
+
+<h2>函数传参最佳实践</h2>
+
+<pre>// 只想读取，不管生命周期
+void read(const Widget& w);
+
+// 可能为空，但仍不管理
+void inspect(const Widget* w);
+
+// 要接管所有权（独占）
+void adopt(std::unique_ptr&lt;Widget&gt; w);
+
+// 要接管所有权（共享）
+void share(std::shared_ptr&lt;Widget&gt; w);
+
+// 要在内部保留一份拷贝（共享）
+void store(std::shared_ptr&lt;Widget&gt; w);</pre>
+
+<h2>为什么裸指针不管理生命周期</h2>
+
+<pre>class Cache {
+    const Widget* observed_;  // 裸指针——我不管销毁
+public:
+    Cache(const Widget& w) : observed_(&w) {}
+
+    const Widget* get() const { return observed_; }
+};
+
+void example() {
+    auto owner = std::make_unique&lt;Widget&gt;();
+    Cache cache(*owner);
+
+    // Cache 只是观察者，owner 才是拥有者
+    // owner 销毁后，cache.get() 变成悬垂指针
+    // 所以必须保证 owner 生命周期长于 Cache
+}</pre>
+
+<p>裸指针意味着"我不负责清理"——谁拥有谁清理，清晰可追溯。</p>
+
+<h2>&amp;、&amp;&amp;、* 的区别</h2>
+
+<table>
+  <tr><th>符号</th><th>名称</th><th>能 null？</th><th>能重绑定？</th><th>绑定目标</th><th>示例</th></tr>
+  <tr>
+    <td><code>T*</code></td>
+    <td>指针</td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>任意对象地址</td>
+    <td><code>int* p = &amp;x;</code></td>
+  </tr>
+  <tr>
+    <td><code>T&amp;</code></td>
+    <td>左值引用</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>左值（持久对象）</td>
+    <td><code>int&amp; r = x;</code></td>
+  </tr>
+  <tr>
+    <td><code>T&amp;&amp;</code></td>
+    <td>右值引用 / 统一引用</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>见下文</td>
+    <td><code>int&amp;&amp; rr = 42;</code></td>
+  </tr>
+</table>
+
+<h2>统一引用（Universal Reference）</h2>
+
+<p>同一个符号 <code>T&amp;&amp;</code> 在不同语境下含义不同——这是 C++ 最坑的地方：</p>
+
+<pre>// === 情况 1：已知类型 → 右值引用 ===
+void f(int&amp;&amp; p);          // 必定是右值引用，只绑右值
+Widget&amp;&amp; w2 = std::move(w1); // 右值引用
+
+// === 情况 2：类型推导 → 统一引用 ===
+template&lt;typename T&gt;
+void f(T&amp;&amp; p);            // p 可能是左值引用也可能是右值引用
+auto&amp;&amp; x = expr;          // 同样是统一引用</pre>
+
+<p>判断条件：<strong>有类型推导 + 精确 <code>T&amp;&amp;</code> 形式</strong>才叫统一引用。</p>
+
+<pre>// 统一引用的"变形"能力：
+int x = 42;
+
+f(x);    // T = int&amp;  →  T&amp;&amp; = int&amp;   → 左值引用
+f(42);   // T = int   →  T&amp;&amp; = int&amp;&amp;  → 右值引用
+
+// 不是统一引用的反例：
+template&lt;typename T&gt;
+void f(const T&amp;&amp; p);      // ✗ const 破坏了精确 T&amp;&amp;
+
+template&lt;typename T&gt;
+void f(std::vector&lt;T&gt;&amp;&amp; p); // ✗ 被 vector 包裹</pre>
+
+<p>背后的机制是<strong>引用折叠</strong>：</p>
+
+<pre>// 折叠规则（T = int, ParamType = T&amp;&amp;）
+// 传入类型     T 推导为    ParamType 折叠结果
+// int&amp;        int&amp;        int&amp; &amp;&amp;  → int&amp;
+// const int&amp;  const int&amp;  const int&amp; &amp;&amp; → const int&amp;
+// int&amp;&amp;       int         int&amp;&amp;
+// int          int         int&amp;&amp;</pre>
+
+<p>简化记忆：推导结果中只要有一个 <code>&amp;</code>，结果就是 <code>&amp;</code>；全是 <code>&amp;&amp;</code> 才是 <code>&amp;&amp;</code>。</p>
+
+<h2>右值引用的变量名本身是左值</h2>
+
+<pre>void inner(int&amp;&amp; x) {
+    // x 的类型是 "int&amp;&amp;"（右值引用）
+    // 但 x 作为表达式是左值（有名字的都是左值）
+    another(x);           // 调用 another(int&amp;)   —— 左值版本
+    another(std::move(x)); // 调用 another(int&amp;&amp;) —— 转成右值
+}</pre>
+
+<p><code>std::move</code> 做的事就是把左值变量名转回右值引用表达式。<code>std::forward</code> 在统一引用中做同样的事，但有条件。</p>
+
+<h2>相关链接</h2>
+<ul>
+  <li><a href="https://en.cppreference.com/w/cpp/memory" target="_blank">cppreference: Memory management</a></li>
+  <li><a href="https://en.cppreference.com/w/cpp/language/reference" target="_blank">cppreference: 引用</a></li>
+  <li>← <a href="../lessons/0001-raii-foundation.html">Lesson 0001: RAII</a></li>
+  <li>← <a href="../lessons/0004-move-semantics-and-forwarding.html">Lesson 0004: 移动语义与完美转发</a></li>
+</ul>
+
+<div class="footer">
+  <p>Reference · <a href="../MISSION.md">Mission: Modern C++ 秋招准备</a></p>
+</div>
+
+</body>
+</html>
